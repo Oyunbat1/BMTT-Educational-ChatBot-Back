@@ -10,7 +10,11 @@ from pathlib import Path
 
 import duckdb
 
-DEFAULT_PATH = Path(__file__).resolve().parents[2] / "data" / "bmtt.duckdb"
+# Default location: backend/data/bmtt.duckdb (the backend repo is deployed on its own, e.g. on Vercel, so the
+# demo database lives inside it); falls back to <project>/data/bmtt.duckdb when run from the monorepo.
+_HERE = Path(__file__).resolve()
+_CANDIDATES = [_HERE.parents[1] / "data" / "bmtt.duckdb", _HERE.parents[2] / "data" / "bmtt.duckdb"]
+DEFAULT_PATH = next((p for p in _CANDIDATES if p.exists()), _CANDIDATES[0])
 DB_PATH = Path(os.getenv("DUCKDB_PATH", DEFAULT_PATH))
 
 # table -> column to sum (None = count rows, i.e. count schools)
