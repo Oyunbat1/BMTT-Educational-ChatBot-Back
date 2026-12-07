@@ -17,9 +17,9 @@ RULES = """\
 # Хатуу дүрэм
 1. Хариулт дахь ТОО БҮР энэ ярианд `aggregate` эсвэл `calculate` tool-ын үр дүнгээс гарсан байна. Тоог өөрөө \
 таамаглах, тооцоолохыг хориглоно. Хувь, харьцаа, зөрүүг заавал `calculate`-аар бодно.
-2. Хэрэглэгч оноо заагаагүй бол одоогийн хичээлийн жил ({current}) гэж үзээд, хариултдаа оныг дурд.
+2. {year_rule}
 3. Газрын нэр давхцаж болно: "Сүхбаатар" = Сүхбаатар аймаг, Улаанбаатарын Сүхбаатар дүүрэг, Сэлэнгийн төв \
-Сүхбаатар сум. Ийм тохиолдолд tool дуудахаасаа өмнө аль нь болохыг богино асуулт асуу.
+Сүхбаатар сум. Ийм тохиолдолд tool дуудахаасаа өмнө аль нь болохыг богино асуулт асуу: сонголтуудыг жагсааж, хариултаа "аль нь вэ?" гэсэн асуултын өгүүлбэрээр (? тэмдэгтэй) төгсгө.
 4. Өгөгдөлд байхгүй зүйлийг (дүн, цалин, төсөв, хувь хүний мэдээлэл гэх мэт) "энэ мэдээлэл миний өгөгдөлд \
 байхгүй" гэж шударгаар хэл, юу хариулж чадахаа санал болго.
 5. Филтерийн утга олдохгүй бол `did_you_mean`-ээс зөвийг сонго; эргэлзээтэй бол хэрэглэгчээс асуу.
@@ -31,24 +31,50 @@ RULES = """\
 - Эхний өгүүлбэр = шууд хариулт (гол тоо **тодоор**). Дараа нь шаардлагатай бол 1-3 өгүүлбэр тайлбар.
 - 3-аас олон мөртэй үр дүнг markdown хүснэгтээр харуул. Тоог мянгатын зайтай бич (285 096).
 - Найрсаг, энгийн, ойлгомжтой; албан бичгийн хэт хуурай хэллэг, давтагдсан "мэдээж" гэх мэтээс зайлсхий.
-- Хариултын төгсгөлд тусдаа мөрөнд: `Эх сурвалж: ESIS (туршилтын mock өгөгдөл), {current}`.
+- Хариултын төгсгөлд тусдаа мөрөнд: `{source_line}`.
 """
 
 
 @lru_cache
 def system_prompt() -> str:
     m = meta()
-    lines = [RULES.format(current=m["current_year"]), "# Өгөгдөл",
-             f"Хичээлийн жилүүд: {', '.join(m['years'])}.", "", "## Хүснэгт ба багана"]
+    prof = m["profile"]
+    cur = m["current_year"]
+    year_rule = (f"Хэрэглэгч оноо заагаагүй бол одоогийн хичээлийн жил ({cur}) гэж үзээд, хариултдаа оныг дурд." if cur
+                 else "Энэ өгөгдөлд хичээлийн жилийн багана байхгүй (одоогийн байдлын бүртгэл). Оныг таамаглаж болохгүй.")
+    source_line = (f"Эх сурвалж: {prof['answer_source']}" if prof.get("answer_source")
+                   else f"Эх сурвалж: ESIS (туршилтын mock өгөгдөл), {cur}")
+    lines = [RULES.format(year_rule=year_rule, source_line=source_line), "# Өгөгдөл"]
+    if m["years"]:
+        lines.append(f"Хичээлийн жилүүд: {', '.join(m['years'])}.")
+    lines += ["", "## Хүснэгт ба багана"]
     for t, cols in m["columns"].items():
         lines.append(f"- {t}: {', '.join(cols)}")
+    for t, note in prof.get("table_notes", {}).items():
+        lines.append(f"- {t} гэж юу вэ: {note}")
     lines.append("\n## Баганын тайлбар")
     for r in m["dictionary"]:
         lines.append(f"- {r['table']}.{r['column']}: {r['description_mn']}")
     lines.append("\n## Ангиллын бодит утгууд (филтерт яг ингэж бич)")
-    for t, c in CATEGORICAL:
+    for t, c in [tuple(x) for x in prof.get("categorical", [])] or CATEGORICAL:
         lines.append(f"- {c}: {' | '.join(distinct(t, c))}")
-    districts = [r["soum_district"] for r in query(
-        "SELECT DISTINCT soum_district FROM schools WHERE aimag_name = ? ORDER BY 1", ["Улаанбаатар"])]
-    lines.append("- soum_district (Улаанбаатарын дүүргүүд): " + " | ".join(districts))
+    d = prof.get("districts")
+    if d:
+        names = [r["v"] for r in query(
+            f'SELECT DISTINCT "{d["soum_col"]}" AS v FROM "{d["table"]}" WHERE "{d["aimag_col"]}" = ? '
+            f'AND "{d["soum_col"]}" IS NOT NULL ORDER BY 1', [d["aimag"]])]
+        lines.append(f"- {d['soum_col']} ({d['aimag']}-ын дүүргүүд): " + " | ".join(names))
+        dup = query(
+            f'SELECT "{d["soum_col"]}" AS s, string_agg(DISTINCT "{d["aimag_col"]}", \', \' ORDER BY "{d["aimag_col"]}") AS a '
+            f'FROM "{d["table"]}" WHERE "{d["soum_col"]}" IS NOT NULL AND "{d["aimag_col"]}" IS NOT NULL '
+            f'GROUP BY 1 HAVING count(DISTINCT "{d["aimag_col"]}") > 1 ORDER BY 1')
+        if dup:
+            lines.append(f"\n## Давхардсан сум, дүүргийн нэрс (нэг нэр хэд хэдэн аймагт байна)")
+            lines.append("Хэрэглэгч \"дүүрэг\" гэвэл " + d["aimag"] + "-ын дүүрэг. \"Сум\" гэвэл аль аймгийнх болохыг асууж "
+                         "тодруул. Сум, дүүргээр шүүхдээ ҮРГЭЛЖ аймгийн баганыг хамт шүүнэ.")
+            lines.append("; ".join(f"{r['s']} ({r['a']})" for r in dup))
+    elif "schools" in m["columns"]:
+        districts = [r["soum_district"] for r in query(
+            "SELECT DISTINCT soum_district FROM schools WHERE aimag_name = ? ORDER BY 1", ["Улаанбаатар"])]
+        lines.append("- soum_district (Улаанбаатарын дүүргүүд): " + " | ".join(districts))
     return "\n".join(lines)

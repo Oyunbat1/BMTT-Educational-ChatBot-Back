@@ -5,7 +5,7 @@ It is NOT the chatbot: it only shows that the pipe works. Claude replaces it whe
 """
 import asyncio
 
-from .data import distinct, meta, query
+from .data import METRIC, distinct, meta, query
 from .tools import _norm, aggregate
 
 
@@ -14,6 +14,8 @@ def _has(q, *words):
 
 
 def parse(question: str):
+    if "students" not in METRIC:
+        return None
     q = _norm(question)
     current = meta()["current_year"]
 
@@ -62,7 +64,13 @@ def parse(question: str):
 
 async def demo_chat(history: list[dict]):
     question = history[-1]["content"]
-    table, filters = parse(question)
+    parsed = parse(question)
+    if parsed is None:
+        text = "Демо горим энэ өгөгдлийн бүтцийг ойлгохгүй. Асуултад хариулахын тулд Claude-ийн түлхүүр (API key) тохируулна уу."
+        yield {"type": "text", "text": text}
+        yield {"type": "usage", "model": "demo", "usage": {}}
+        return
+    table, filters = parsed
     args = {"table": table, "filters": filters, "group_by": [], "sort": "value_desc", "limit": 1}
     out = aggregate(**args)
     await asyncio.sleep(0.3)

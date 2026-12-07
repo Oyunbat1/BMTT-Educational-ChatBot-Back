@@ -4,6 +4,7 @@ Tables (school columns are already joined into the fact tables at ingest time):
   schools, students, teachers, dropouts  (fact tables: `METRIC` gives the column to sum)
   aimags, dictionary, _meta
 """
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -17,8 +18,9 @@ _CANDIDATES = [_HERE.parents[1] / "data" / "bmtt.duckdb", _HERE.parents[2] / "da
 DEFAULT_PATH = next((p for p in _CANDIDATES if p.exists()), _CANDIDATES[0])
 DB_PATH = Path(os.getenv("DUCKDB_PATH", DEFAULT_PATH))
 
-# table -> column to sum (None = count rows, i.e. count schools)
-METRIC = {"students": "student_count", "teachers": "teacher_count", "dropouts": "dropout_count", "schools": None}
+# table -> column to sum (None = count rows). Default for the mock/BA layout; a database can override it with a
+# `profile` row in _meta (see scripts/ingest_agent_org.py), so the same API serves differently shaped data.
+DEFAULT_METRIC = {"students": "student_count", "teachers": "teacher_count", "dropouts": "dropout_count", "schools": None}
 
 _con: duckdb.DuckDBPyConnection | None = None
 
@@ -52,6 +54,15 @@ def ident(name: str, allowed) -> str:
     return f'"{name}"'
 
 
+def _load_profile() -> dict:
+    rows = query("SELECT value FROM _meta WHERE key = 'profile'")
+    return json.loads(rows[0]["value"]) if rows else {}
+
+
+PROFILE = _load_profile()
+METRIC = {t: (c or None) for t, c in PROFILE["metrics"].items()} if PROFILE.get("metrics") else DEFAULT_METRIC
+
+
 @lru_cache
 def columns(table: str) -> list[str]:
     """Column names of a table in table order, without the metric column."""
@@ -74,11 +85,14 @@ def distinct(table: str, column: str) -> list[str]:
 
 @lru_cache
 def meta() -> dict:
-    years = [r["academic_year"] for r in query("SELECT DISTINCT academic_year FROM students ORDER BY 1")]
+    year_table = next((t for t in METRIC if "academic_year" in columns(t)), None)
+    years = [r["academic_year"] for r in query(
+        f"SELECT DISTINCT academic_year FROM {ident(year_table, METRIC)} ORDER BY 1")] if year_table else []
     return {
         "path": str(DB_PATH),
         "years": years,
-        "current_year": years[-1],
+        "current_year": years[-1] if years else None,
+        "profile": PROFILE,
         "columns": {t: columns(t) for t in METRIC},
         "dictionary": query('SELECT "table", "column", type, description_mn, example FROM dictionary ORDER BY 1, 2'),
         "source_file": next((r["value"] for r in query("SELECT value FROM _meta WHERE key = 'source_file'")), None),

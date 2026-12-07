@@ -7,6 +7,7 @@ SSE events (one JSON object per `data:` line):
   {"type":"status","text":...}  {"type":"tool","name":...,"summary":...}  {"type":"text","text":...}
   {"type":"error","text":...}   {"type":"done","ms":...,"first_text_ms":...,"model":...,"usage":{...}}
 """
+import hmac
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import anthropic
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -52,6 +53,16 @@ class Message(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
 
 
+# Shared secret between the web proxy and this API. Set API_SECRET on both sides; the browser never sees it.
+# Unset = open (local development only).
+API_SECRET = os.getenv("API_SECRET", "")
+
+
+def require_secret(x_api_secret: str = Header(default="")):
+    if API_SECRET and not hmac.compare_digest(x_api_secret.encode(), API_SECRET.encode()):
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+
 class ChatRequest(BaseModel):
     messages: list[Message] = Field(min_length=1, max_length=40)
 
@@ -60,14 +71,15 @@ class ChatRequest(BaseModel):
 def health():
     m = meta()
     return {"status": "ok", "mode": MODE, "model": MODEL if MODE == "claude" else None,
-            "current_year": m["current_year"], "rows": row_counts()}
+            "current_year": m["current_year"], "rows": row_counts(),
+            **{k: m["profile"][k] for k in ("examples", "intro", "welcome_note") if k in m["profile"]}}
 
 
 def sse(obj) -> str:
     return f"data: {json.dumps(obj, ensure_ascii=False, default=str)}\n\n"
 
 
-@app.post("/api/chat")
+@app.post("/api/chat", dependencies=[Depends(require_secret)])
 async def chat(req: ChatRequest):
     history = [m.model_dump() for m in req.messages]
     if history[-1]["role"] != "user":

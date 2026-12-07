@@ -9,7 +9,7 @@ import difflib
 import operator
 from collections import defaultdict
 
-from .data import METRIC, columns, distinct, ident, query  # noqa: F401 (query/ident used by aggregate)
+from .data import METRIC, columns, distinct, ident, meta, query  # noqa: F401 (query/ident used by aggregate)
 
 TABLES = list(METRIC)
 ALL_COLUMNS = sorted({c for t in TABLES for c in columns(t)})
@@ -110,7 +110,7 @@ def aggregate(table, filters, group_by, sort, limit):
 
     return {
         "table": table,
-        "measure": f"sum({metric})" if metric else "count(schools)",
+        "measure": f"sum({metric})" if metric else "count(rows)",
         "filters": applied,
         "group_by": group_by,
         "total": total,
@@ -168,17 +168,19 @@ def run_tool(name, args):
         return {"error": f"bad arguments: {e}"}
 
 
+_YEARS = bool(meta()["years"])
+_AGGREGATE_DESC = (
+    "Filter one table and count or sum it, optionally grouped. Use for EVERY number in an answer. "
+    + ", ".join(f"{t} -> sum({m})" if m else f"{t} -> number of rows" for t, m in METRIC.items()) + ". "
+    "Fact tables already include the organization/school columns, so no joins are needed. "
+    + ("Always filter academic_year on tables that have it unless the user wants all years. " if _YEARS else "")
+    + "group_by=[] returns one total. If a filter value is not found you get did_you_mean suggestions."
+)
+
 TOOL_DEFS = [
     {
         "name": "aggregate",
-        "description": (
-            "Filter one table and sum its count column, optionally grouped. Use for EVERY number in an answer. "
-            "students -> sum(student_count), teachers -> sum(teacher_count), dropouts -> sum(dropout_count), "
-            "schools -> number of institutions. Fact tables already include all school columns "
-            "(school_type, ownership, aimag_name, soum_district, location_type, region, has_dormitory...). "
-            "Always filter academic_year on students/teachers/dropouts unless the user wants all years. "
-            "group_by=[] returns one total. If a filter value is not found you get did_you_mean suggestions."
-        ),
+        "description": _AGGREGATE_DESC,
         "strict": True,
         "input_schema": {
             "type": "object",
