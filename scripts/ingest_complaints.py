@@ -115,7 +115,15 @@ def main():
         raise SystemExit(f"{out} not found: build the main data file first")
 
     rows = from_oracle(a.schema.upper()) if a.from_oracle else fake()
-    clean = [r for r in rows if not find_leaks(r[6]) and not find_leaks(r[7])]
+    # same place / school / job words the chat masker uses (from the org data in this DuckDB file), so a
+    # place after a cue word ("багш Дархан аймгийн") is not taken for a leaked name
+    os.environ["DUCKDB_PATH"] = str(out)
+    from app import data
+    keep = data.text_words()
+    if data._con is not None:                           # read-only handle; the write below needs the file
+        data._con.close()
+        data._con = None
+    clean = [r for r in rows if not find_leaks(r[6], None, keep) and not find_leaks(r[7], None, keep)]
     if not clean:                                        # never wipe the old copy with an empty load
         raise SystemExit(f"no complaints to copy ({len(rows)} read); {out} left unchanged")
     con = duckdb.connect(str(out))

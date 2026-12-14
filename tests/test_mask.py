@@ -103,6 +103,10 @@ class NameTest(unittest.TestCase):
         self.assertEqual(mask_text("Төлөөлөл Тогоохүү 99112233 дугаарт.", names).text,
                          "Төлөөлөл [ИРГЭН_1] [УТАС_1] дугаарт.")
 
+    def test_foreign_city_is_not_a_listed_name(self):
+        self.assertEqual(mask_text("Хүүхэд маань Бээжин хотод сурдаг.", {"бээжин"}).text,
+                         "Хүүхэд маань Бээжин хотод сурдаг.")
+
     def test_clean_name_list(self):
         self.assertEqual(clean_name_list({"мөнх", "сараа", "сургууль"}, ["мөнх хүчинтэй"]), {"сараа"})
 
