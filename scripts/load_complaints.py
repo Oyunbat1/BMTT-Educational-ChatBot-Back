@@ -160,6 +160,8 @@ def report(rows, skipped, n_read, show: int):
 
 def connect():
     import oracledb
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env.oracle")   # gitignored; real env vars win
     missing = [v for v in ("ORACLE_USER", "ORACLE_PASSWORD", "ORACLE_DSN") if not os.getenv(v)]
     if missing:
         raise SystemExit(f"set environment variables: {missing}")
@@ -171,13 +173,15 @@ TABLES = ("CMP_CASES", "CMP_CASE_TEXTS", "CMP_RAW_IMPORTS", "CMP_MASK_MAPS", "CM
           "CMP_JOB_LOGS", "CMP_LOOKUP_VALUES")
 
 SQL = {
-    "exists": "SELECT 1 FROM {s}.CMP_RAW_IMPORTS WHERE row_hash = :h",
+    "exists": "SELECT 1 FROM {s}.VW_CMP_RAW_IMPORT_HASHES WHERE row_hash = :h",   # loader cannot read real rows
     "case": """INSERT INTO {s}.CMP_CASES (letter_type_id, raw_letter_type, letter_number, received_date,
                subject_masked, note_masked, extra_masked, source_file_name, dedupe_hash, mask_version)
                VALUES (:tid, :traw, :num, :rdate, :subj, :note, :extra, :src, :h, :ver) RETURNING case_id INTO :id""",
-    "raw": """INSERT INTO {s}.CMP_RAW_IMPORTS (source_file_name, sheet_name, source_row_number, row_hash, raw_json,
-              import_status, error_message, case_id)
-              VALUES (:src, :sheet, :row_no, :h, :js, :st, :err, :cid) RETURNING raw_import_id INTO :id""",
+    # the id comes from the sequence first: RETURNING would need SELECT on this real-value table
+    "raw_id": "SELECT {s}.row_id_s.NEXTVAL FROM dual",
+    "raw": """INSERT INTO {s}.CMP_RAW_IMPORTS (raw_import_id, source_file_name, sheet_name, source_row_number,
+              row_hash, raw_json, import_status, error_message, case_id)
+              VALUES (:rid, :src, :sheet, :row_no, :h, :js, :st, :err, :cid)""",
     "text": """INSERT INTO {s}.CMP_CASE_TEXTS (case_id, raw_import_id, subject_text, note_text)
                VALUES (:cid, :rid, :subj, :note)""",
     "map": "INSERT INTO {s}.CMP_MASK_MAPS (case_id, placeholder, real_value) VALUES (:1, :2, :3)",
@@ -254,8 +258,9 @@ def commit(path: Path, rows, skipped, n_read, schema: str):
                 continue
             js = json.dumps({"sheet": r["sheet"], "row": r["row_no"], **r["orig"]}, ensure_ascii=False)
             if r["leaks"]:                         # keep the original (restricted table) for a person to fix
-                cur.execute(q["raw"], src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
-                            st="ERROR", err="mask re-check found: " + ",".join(r["leaks"]), cid=None, id=new_id)
+                cur.execute(q["raw"], rid=cur.execute(q["raw_id"]).fetchone()[0], src=src, sheet=r["sheet"],
+                            row_no=r["row_no"], h=r["hash"], js=js, st="ERROR",
+                            err="mask re-check found: " + ",".join(r["leaks"]), cid=None)
                 blocked += 1
                 continue
             code = match.get(r["orig"]["type"].strip().lower(), "OTHER")
@@ -264,9 +269,9 @@ def commit(path: Path, rows, skipped, n_read, schema: str):
                         subj=r["subject"], note=r["note"] or None, extra=extra, src=src, h=r["hash"],
                         ver=MASKER_VERSION, id=new_id)
             cid = int(new_id.getvalue()[0])
-            cur.execute(q["raw"], src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
-                        st="DONE", err=None, cid=cid, id=new_id)
-            rid = int(new_id.getvalue()[0])
+            rid = int(cur.execute(q["raw_id"]).fetchone()[0])
+            cur.execute(q["raw"], rid=rid, src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
+                        st="DONE", err=None, cid=cid)
             cur.execute(q["text"], cid=cid, rid=rid, subj=r["orig"]["subject"], note=r["orig"]["note"] or None)
             if r["mapping"]:
                 cur.executemany(q["map"], [[cid, ph, real[:400]] for ph, real in r["mapping"].items()])

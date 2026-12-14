@@ -1,11 +1,14 @@
 """Copy the masked complaints into the chatbot's DuckDB file (table `complaints`).
 
 The chatbot never connects to Oracle while chatting: like the staff/school data, complaints are copied into
-DuckDB on each deploy. Only MASKED text is copied (from the view VW_CMP_CASES); every row is checked again with
+DuckDB on each deploy. Only MASKED columns of CMP_CASES are copied; every row is checked again with
 the masker and rows that still look personal are dropped.
 
-  # real data (masked view) into the real DuckDB file, which lives OUTSIDE the repo:
-  ORACLE_USER=... ORACLE_PASSWORD=... ORACLE_DSN=... \\
+Oracle login: ORACLE_USER / ORACLE_PASSWORD / ORACLE_DSN from the environment or the gitignored .env.oracle.
+The chatbot account has SELECT on CMP_CASES + CMP_LOOKUP_VALUES (not on the view), so the query below is the
+view's own SELECT (status 'A' only). It cannot read CMP_CASE_TEXTS / CMP_MASK_MAPS / CMP_RAW_IMPORTS.
+
+  # real data (masked columns only) into the real DuckDB file, which lives OUTSIDE the repo:
   .venv/bin/python scripts/ingest_complaints.py ../data/bmtt_real.duckdb --from-oracle
 
   # made-up complaints for development and tests (safe to commit):
@@ -30,6 +33,8 @@ COLUMNS = ("case_id BIGINT PRIMARY KEY, type_code VARCHAR, type_name VARCHAR, ye
 
 def from_oracle(schema: str) -> list[tuple]:
     import oracledb
+    from dotenv import load_dotenv
+    load_dotenv(REPO / ".env.oracle")                    # gitignored; real env vars win
     missing = [v for v in ("ORACLE_USER", "ORACLE_PASSWORD", "ORACLE_DSN") if not os.getenv(v)]
     if missing:
         raise SystemExit(f"set environment variables: {missing}")
@@ -38,8 +43,11 @@ def from_oracle(schema: str) -> list[tuple]:
                            dsn=os.environ["ORACLE_DSN"])
     rows = []
     for cid, code, name, rdate, number, subj, note, extra in con.cursor().execute(
-            f"""SELECT case_id, letter_type_code, letter_type_name, received_date, letter_number,
-                       subject_masked, note_masked, extra_masked FROM {schema}.VW_CMP_CASES"""):
+            f"""SELECT c.case_id, t.lookup_code, NVL(t.meaning, c.raw_letter_type), c.received_date,
+                       c.letter_number, c.subject_masked, c.note_masked, c.extra_masked
+                  FROM {schema}.CMP_CASES c
+                  LEFT JOIN {schema}.CMP_LOOKUP_VALUES t ON t.lookup_value_id = c.letter_type_id
+                 WHERE c.status = 'A'"""):    # = VW_CMP_CASES
         year = rdate.year if rdate else (json.loads(extra).get("sheet_year") if extra else None)
         rows.append((int(cid), code or "OTHER", name or "Бусад", year,
                      rdate.strftime("%Y-%m") if rdate else None, number, subj or "", note or ""))
@@ -96,7 +104,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("duckdb", type=Path, help="DuckDB file to add the `complaints` table to")
     src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--from-oracle", action="store_true", help="copy masked rows from VW_CMP_CASES")
+    src.add_argument("--from-oracle", action="store_true", help="copy masked rows (status A) from CMP_CASES")
     src.add_argument("--fake", action="store_true", help="made-up complaints (development and tests)")
     p.add_argument("--schema", default=os.getenv("CMP_SCHEMA", "ESIS"))
     a = p.parse_args()
@@ -108,6 +116,8 @@ def main():
 
     rows = from_oracle(a.schema.upper()) if a.from_oracle else fake()
     clean = [r for r in rows if not find_leaks(r[6]) and not find_leaks(r[7])]
+    if not clean:                                        # never wipe the old copy with an empty load
+        raise SystemExit(f"no complaints to copy ({len(rows)} read); {out} left unchanged")
     con = duckdb.connect(str(out))
     con.execute("DROP TABLE IF EXISTS complaints")
     con.execute(f"CREATE TABLE complaints ({COLUMNS})")
