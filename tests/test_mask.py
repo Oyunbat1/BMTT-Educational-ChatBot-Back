@@ -92,6 +92,17 @@ class NameTest(unittest.TestCase):
         self.assertEqual(mask_text("Сайхан өдөр, сайхан сургууль.", names).text, "Сайхан өдөр, сайхан сургууль.")
         self.assertEqual(mask_text("Сараа надад хэлсэн.", names).text, "[ИРГЭН_1] надад хэлсэн.")
 
+    def test_given_name_with_short_case_ending(self):
+        names = {"тогоохүү", "сараа"}
+        src = "Өчигдөр Тогоохүүд хэлсэн, Сараад ч хэлсэн."
+        r = mask_text(src, names)
+        self.assertNotIn("Тогоохүү", r.text)
+        self.assertNotIn("Сараа", r.text)
+        self.assertEqual(r.counts.get("ИРГЭН"), 2)
+        self.assertEqual(restore(r.text, r.mapping), src)
+        self.assertEqual(mask_text("Төлөөлөл Тогоохүү 99112233 дугаарт.", names).text,
+                         "Төлөөлөл [ИРГЭН_1] [УТАС_1] дугаарт.")
+
     def test_clean_name_list(self):
         self.assertEqual(clean_name_list({"мөнх", "сараа", "сургууль"}, ["мөнх хүчинтэй"]), {"сараа"})
 

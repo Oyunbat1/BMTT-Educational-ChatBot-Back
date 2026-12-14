@@ -277,7 +277,8 @@ class Masker:
                 return w
             lw, st = w.lower(), stem(w).lower()
             parts = [p for p in lw.split("-") if len(p) >= 4]
-            listed = lw in self.given_names or st in self.given_names or any(p in self.given_names for p in parts)
+            forms = _cands(lw) | {st}                   # all endings, short ones too: "Тогоохүүд", "Сараад"
+            listed = bool(forms & self.given_names) or any(p in self.given_names for p in parts)
             if listed and lw not in lower_here and st not in lower_here:
                 return self._name(w)
             return w
