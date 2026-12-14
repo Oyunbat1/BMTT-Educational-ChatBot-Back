@@ -19,6 +19,7 @@ Embeddings (CMP_CHUNK_EMBEDDINGS, bge-m3) are a separate step.
 Needs: pip install -r requirements-ingest.txt (openpyxl, oracledb).
 """
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -33,7 +34,8 @@ from app.privacy.mask import (MASKER_VERSION, Masker, clean_name_list, find_leak
                               load_name_list, suspicious_words)
 
 REPO = Path(__file__).resolve().parents[2]
-HEAD = {"subject": "тэргүүн", "type": "төрөл", "note": "тэмдэглэл"}
+HEAD = {"subject": "тэргүүн", "type": "төрөл", "note": "тэмдэглэл",
+        "date": "огноо", "number": "дугаар"}            # date / number are optional (not in the 2023 sheet)
 # lookup_code -> meaning, as in the DBA's CMP_LOOKUP_VALUES (CMP_LETTER_TYPE). Unknown types go to OTHER ("Бусад");
 # CMP_ADD_LETTER_TYPE + CMP_RETYPE_OTHER move them later.
 TYPES = {"GOMDOL": "Гомдол", "ORGODOL": "Өргөдөл", "HUSELT": "Хүсэлт", "SANAL": "Санал", "MEDEELEL": "Мэдээлэл",
@@ -78,8 +80,23 @@ def find_header(ws, scan=15):
     return None
 
 
+def parse_date(v) -> dt.date | None:
+    """Excel date cell or text like 2023-01-05 / 2023.01.05 / 2023/1/5."""
+    if isinstance(v, dt.datetime):
+        return v.date()
+    if isinstance(v, dt.date):
+        return v
+    m = re.search(r"(20\d\d)[.\-/](\d{1,2})[.\-/](\d{1,2})", str(v or ""))
+    if m:
+        try:
+            return dt.date(*map(int, m.groups()))
+        except ValueError:
+            return None
+    return None
+
+
 def read_rows(path: Path):
-    """Yield (sheet, row_no, year, subject, type_raw, note) and per-sheet notes about skipped sheets."""
+    """Yield (sheet, row_no, year, subject, type_raw, note, date, number) for every data row."""
     import openpyxl
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     for ws in wb.worksheets:
@@ -91,7 +108,8 @@ def read_rows(path: Path):
         year = int(m.group()) if (m := re.search(r"20\d\d", ws.title)) else None
         for r, row in enumerate(ws.iter_rows(min_row=hr + 1, values_only=True), start=hr + 1):
             get = lambda k: str(row[cols[k]]).strip() if cols[k] is not None and cols[k] < len(row) and row[cols[k]] is not None else ""
-            yield ws.title, r, year, get("subject"), get("type"), get("note")
+            date = parse_date(row[cols["date"]]) if cols["date"] is not None and cols["date"] < len(row) else None
+            yield ws.title, r, year, get("subject"), get("type"), get("note"), date, get("number")[:120]
 
 
 def prepare(path: Path, given_names: set[str]):
@@ -99,7 +117,7 @@ def prepare(path: Path, given_names: set[str]):
     seen = set()
     raw = list(read_rows(path))
     names = clean_name_list(given_names, [r[3] + " " + r[5] for r in raw])
-    for sheet, row_no, year, subject, type_raw, note in raw:
+    for sheet, row_no, year, subject, type_raw, note, date, number in raw:
         if not subject and not note:
             skipped["blank"] += 1
             continue
@@ -114,7 +132,8 @@ def prepare(path: Path, given_names: set[str]):
         m = Masker(names)                         # one Masker per complaint: subject + note share placeholders
         subj, nt = m.mask(subject).text, m.mask(note).text
         leaks = sorted(set(find_leaks(subj, names) + find_leaks(nt, names)))
-        rows.append({"sheet": sheet, "row_no": row_no, "year": year, "type": type_code(type_raw),
+        rows.append({"sheet": sheet, "row_no": row_no, "year": year or (date.year if date else None),
+                     "date": date, "number": m.mask(number).text or None, "type": type_code(type_raw),
                      "type_raw": type_raw[:200], "subject": subj, "note": nt, "mapping": m.mapping,
                      "hash": row_hash(sheet, subject, type_raw, note),
                      "orig": {"subject": subject, "type": type_raw, "note": note},
@@ -153,9 +172,9 @@ TABLES = ("CMP_CASES", "CMP_CASE_TEXTS", "CMP_RAW_IMPORTS", "CMP_MASK_MAPS", "CM
 
 SQL = {
     "exists": "SELECT 1 FROM {s}.CMP_RAW_IMPORTS WHERE row_hash = :h",
-    "case": """INSERT INTO {s}.CMP_CASES (letter_type_id, raw_letter_type, subject_masked, note_masked,
-               source_file_name, dedupe_hash, mask_version)
-               VALUES (:tid, :traw, :subj, :note, :src, :h, :ver) RETURNING case_id INTO :id""",
+    "case": """INSERT INTO {s}.CMP_CASES (letter_type_id, raw_letter_type, letter_number, received_date,
+               subject_masked, note_masked, extra_masked, source_file_name, dedupe_hash, mask_version)
+               VALUES (:tid, :traw, :num, :rdate, :subj, :note, :extra, :src, :h, :ver) RETURNING case_id INTO :id""",
     "raw": """INSERT INTO {s}.CMP_RAW_IMPORTS (source_file_name, sheet_name, source_row_number, row_hash, raw_json,
               import_status, error_message, case_id)
               VALUES (:src, :sheet, :row_no, :h, :js, :st, :err, :cid) RETURNING raw_import_id INTO :id""",
@@ -240,8 +259,10 @@ def commit(path: Path, rows, skipped, n_read, schema: str):
                 blocked += 1
                 continue
             code = match.get(r["orig"]["type"].strip().lower(), "OTHER")
-            cur.execute(q["case"], tid=ids[code], traw=r["type_raw"] or None, subj=r["subject"],
-                        note=r["note"] or None, src=src, h=r["hash"], ver=MASKER_VERSION, id=new_id)
+            extra = json.dumps({"sheet_year": r["year"]}) if r["year"] else None   # year of the sheet, no PII
+            cur.execute(q["case"], tid=ids[code], traw=r["type_raw"] or None, num=r["number"], rdate=r["date"],
+                        subj=r["subject"], note=r["note"] or None, extra=extra, src=src, h=r["hash"],
+                        ver=MASKER_VERSION, id=new_id)
             cid = int(new_id.getvalue()[0])
             cur.execute(q["raw"], src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
                         st="DONE", err=None, cid=cid, id=new_id)

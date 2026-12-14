@@ -3,12 +3,14 @@
 aggregate    - filter + group + sum over one table (the workhorse, replaces SQL for now)
 find_values  - list / fuzzy-match the real values of a column (place names, school names...)
 calculate    - exact arithmetic for percentages, ratios, differences
+complaint_stats, search_complaints - see complaints.py
 """
 import ast
 import difflib
 import operator
 from collections import defaultdict
 
+from . import complaints
 from .data import METRIC, columns, distinct, ident, meta, query  # noqa: F401 (query/ident used by aggregate)
 
 TABLES = list(METRIC)
@@ -157,6 +159,7 @@ def calculate(expression):
 
 
 HANDLERS = {"aggregate": aggregate, "find_values": find_values, "calculate": calculate}
+HANDLERS.update(complaints.HANDLERS)
 
 
 def run_tool(name, args):
@@ -237,3 +240,4 @@ TOOL_DEFS = [
         },
     },
 ]
+TOOL_DEFS += complaints.tool_defs()      # only when the DuckDB file has a `complaints` table

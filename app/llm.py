@@ -28,6 +28,10 @@ def _summary(name, out):
         return f"{out['measure']} = {out['total']} ({out['group_count']} бүлэг)"
     if name == "calculate":
         return f"{out['expression']} = {out['result']}"
+    if name == "complaint_stats":
+        return f"{out['total']} өргөдөл, гомдол"
+    if name == "search_complaints":
+        return f"{out['matched']} тохиолдол олдсон"
     return f"{len(out.get('matches', out.get('values', [])))} утга"
 
 
