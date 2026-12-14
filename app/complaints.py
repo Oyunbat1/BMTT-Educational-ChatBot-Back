@@ -149,7 +149,9 @@ def tool_defs() -> list[dict]:
                 "required": ["group_by", "types", "years"],
                 "properties": {
                     "group_by": {"type": "array", "items": {"type": "string", "enum": list(GROUPS)}},
-                    "types": {"type": "array", "items": {"type": "string", "enum": types}},
+                    "types": {"type": "array", "items": {"type": "string", "enum": types},
+                              "description": ("[] = all types. The phrase 'өргөдөл, гомдол' means ALL letters, "
+                                              "not just those two types; filter only when one type is named alone")},
                     "years": {"type": "array", "items": {"type": "integer"}},
                 },
             },

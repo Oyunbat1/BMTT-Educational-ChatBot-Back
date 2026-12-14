@@ -53,6 +53,8 @@ TAILS = set(SUFFIXES) | SHORT_TAILS
 
 # Capitalised words that are NOT person names (lower case). Extend freely.
 NOT_NAMES = set("""
+бээжин москва сөүл токио эрээн хөххот улаан-үд эрхүү берлин лондон парис прага анкара алматы астана
+хятад орос солонгос япон америк англи герман турк казахстан
 монгол улс засаг засгийн газар их хурал сайд яам дарга тэргүүн ерөнхий
 боловсрол шинжлэх ухаан соёл урлаг спорт сургууль коллеж цэцэрлэг хороо дүүрэг аймаг сум баг хот
 улаанбаатар нийслэл газрын тус тухайн иргэн багш захирал эрхлэгч оюутан сурагч хүүхэд
@@ -277,7 +279,8 @@ class Masker:
                 return w
             lw, st = w.lower(), stem(w).lower()
             parts = [p for p in lw.split("-") if len(p) >= 4]
-            listed = lw in self.given_names or st in self.given_names or any(p in self.given_names for p in parts)
+            forms = _cands(lw) | {st}                   # all endings, short ones too: "Тогоохүүд", "Сараад"
+            listed = bool(forms & self.given_names) or any(p in self.given_names for p in parts)
             if listed and lw not in lower_here and st not in lower_here:
                 return self._name(w)
             return w
