@@ -4,7 +4,8 @@ import os
 
 import anthropic
 
-from .prompts import system_prompt
+from . import complaints
+from .prompts import COUNTS_ONLY, system_prompt
 from .tools import TOOL_DEFS, run_tool
 
 MODEL = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
@@ -47,7 +48,8 @@ async def claude_chat(history: list[dict]):
             fallbacks="default",                       # if a request is declined, the API re-runs it on a fallback model
             output_config={"effort": EFFORT},
             cache_control={"type": "ephemeral"},       # caches the growing conversation
-            system=[{"type": "text", "text": system_prompt(), "cache_control": {"type": "ephemeral"}}],
+            system=[{"type": "text", "text": system_prompt(), "cache_control": {"type": "ephemeral"}}]
+                   + ([] if complaints.FULL_TEXT.get() or not complaints.available() else [{"type": "text", "text": COUNTS_ONLY}]),
             tools=TOOL_DEFS,
             messages=messages,
         ) as stream:

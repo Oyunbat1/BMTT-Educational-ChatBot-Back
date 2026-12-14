@@ -95,8 +95,9 @@ def sse(obj) -> str:
 
 
 @app.post("/api/chat", dependencies=[Depends(require_secret)])
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, x_user: str = Header(default="")):
     history = [m.model_dump() for m in req.messages]
+    full_text = complaints.can_read_text(x_user)       # X-User comes from the web proxy (behind API_SECRET)
     if history[-1]["role"] != "user":
         history.append({"role": "user", "content": "..."})
 
@@ -119,6 +120,7 @@ async def chat(req: ChatRequest):
         first_text = None
         tools, usage, model = [], {}, None
         restorer = Restorer(mapping)                   # the user sees real values; the LLM only saw placeholders
+        complaints.FULL_TEXT.set(full_text)            # read by the complaint tools and the system prompt
         yield sse({"type": "status", "text": "Асуултыг ойлгож байна…"})
         try:
             source = claude_chat(history) if MODE == "claude" else demo_chat(history)

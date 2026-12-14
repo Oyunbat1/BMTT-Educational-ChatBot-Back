@@ -2,6 +2,8 @@
 
 Run (from backend/):  .venv/bin/python -m unittest discover -s tests -v
 """
+import json
+import os
 import unittest
 
 from app import complaints
@@ -11,6 +13,12 @@ from app.tools import TOOL_DEFS, run_tool
 
 @unittest.skipUnless(complaints.available(), "no complaints table: run scripts/ingest_complaints.py --fake")
 class ComplaintToolTest(unittest.TestCase):
+    def setUp(self):                                    # a complaint handler: may read the (masked) text
+        self.token = complaints.FULL_TEXT.set(True)
+
+    def tearDown(self):
+        complaints.FULL_TEXT.reset(self.token)
+
     def test_tools_registered(self):
         names = [t["name"] for t in TOOL_DEFS]
         self.assertIn("complaint_stats", names)
@@ -78,3 +86,27 @@ class TermsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(complaints.available(), "no complaints table: run scripts/ingest_complaints.py --fake")
+class AccessTest(unittest.TestCase):
+    def test_other_users_get_counts_only(self):
+        out = run_tool("search_complaints", {"query": "багш дүн", "types": [], "years": [], "limit": 10})
+        self.assertNotIn("matches", out)
+        self.assertEqual(sum(out["by_type"].values()), out["matched"])
+        self.assertNotIn("subject", json.dumps(out, ensure_ascii=False))
+
+    def test_handlers_from_env(self):
+        old = os.environ.get(complaints.HANDLERS_ENV)
+        try:
+            os.environ[complaints.HANDLERS_ENV] = "gomdol1, gomdol2"
+            self.assertTrue(complaints.can_read_text("gomdol2"))
+            self.assertFalse(complaints.can_read_text("bmtt"))
+            self.assertFalse(complaints.can_read_text(""))
+            os.environ[complaints.HANDLERS_ENV] = "*"
+            self.assertTrue(complaints.can_read_text("anyone"))
+            del os.environ[complaints.HANDLERS_ENV]
+            self.assertFalse(complaints.can_read_text("gomdol1"))
+        finally:
+            if old is not None:
+                os.environ[complaints.HANDLERS_ENV] = old

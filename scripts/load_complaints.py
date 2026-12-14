@@ -145,7 +145,7 @@ def prepare(path: Path, given_names: set[str]):
             continue
         seen.add(key)
         m = Masker(names)                         # one Masker per complaint: subject + note share placeholders
-        subj, nt = m.mask(subject).text, m.mask(note).text
+        subj, nt = m.mask_all([subject, note])
         leaks = sorted(set(find_leaks(subj, names) + find_leaks(nt, names)))
         rows.append({"sheet": sheet, "row_no": row_no, "year": year or (date.year if date else None),
                      "date": date, "number": m.mask(number).text or None, "type": type_code(type_raw),
