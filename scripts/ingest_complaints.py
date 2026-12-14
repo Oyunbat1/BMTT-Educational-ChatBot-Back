@@ -48,7 +48,7 @@ def from_oracle(schema: str) -> list[tuple]:
                   FROM {schema}.CMP_CASES c
                   LEFT JOIN {schema}.CMP_LOOKUP_VALUES t ON t.lookup_value_id = c.letter_type_id
                  WHERE c.status = 'A'"""):    # = VW_CMP_CASES
-        year = rdate.year if rdate else (json.loads(extra).get("sheet_year") if extra else None)
+        year = rdate.year if rdate else ((extra if isinstance(extra, dict) else json.loads(extra)).get("sheet_year") if extra else None)
         rows.append((int(cid), code or "OTHER", name or "Бусад", year,
                      rdate.strftime("%Y-%m") if rdate else None, number, subj or "", note or ""))
     return rows
