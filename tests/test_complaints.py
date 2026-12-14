@@ -35,6 +35,19 @@ class ComplaintToolTest(unittest.TestCase):
         out = run_tool("search_complaints", {"query": new, "types": [], "years": [], "limit": 3})
         self.assertIn("дүнг", out["matches"][0]["subject"])
 
+    def test_clip_keeps_placeholders_whole(self):
+        from app.complaints import clip
+        text = "үг " * 150 + "[ИРГЭН-1] төгсгөл"
+        out = clip(text, 400)
+        self.assertLessEqual(len(out), 402)
+        self.assertTrue(out.endswith(" …"))
+        self.assertNotIn("[ИРГЭН-1", out.replace("[ИРГЭН-1]", ""))   # whole or not at all
+        self.assertEqual(clip("богино"), "богино")
+
+    def test_limit_capped(self):
+        out = run_tool("search_complaints", {"query": "", "types": [], "years": [], "limit": 99})
+        self.assertEqual(len(out["matches"]), 20)
+
     def test_filters_and_limit(self):
         out = run_tool("search_complaints", {"query": "", "types": ["Санал"], "years": [2023], "limit": 2})
         self.assertLessEqual(len(out["matches"]), 2)

@@ -33,14 +33,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.privacy.mask import (MASKER_VERSION, Masker, clean_name_list, find_leaks,  # noqa: E402
                               load_name_list, suspicious_words)
 
-REPO = Path(__file__).resolve().parents[2]
-HEAD = {"subject": "тэргүүн", "type": "төрөл", "note": "тэмдэглэл",
+REPO = Path(__file__).resolve().parents[1]                    # the backend git repo
+HEAD = {"subject": "тэргүү",   # header is written "Тэргүү, товч утга"
+        "type": "төрөл", "note": "тэмдэглэл",
         "date": "огноо", "number": "дугаар"}            # date / number are optional (not in the 2023 sheet)
 # lookup_code -> meaning, as in the DBA's CMP_LOOKUP_VALUES (CMP_LETTER_TYPE). Unknown types go to OTHER ("Бусад");
 # CMP_ADD_LETTER_TYPE + CMP_RETYPE_OTHER move them later.
 TYPES = {"GOMDOL": "Гомдол", "ORGODOL": "Өргөдөл", "HUSELT": "Хүсэлт", "SANAL": "Санал", "MEDEELEL": "Мэдээлэл",
          "OTHER": "Бусад"}
 MIN_SUBJECT = 10          # shorter subject with no type = junk ("гарт нь" ...)
+# the summary table at the bottom of each sheet: "Хугацаа | Шийдвэрлэлт", "хэтэрсэн | -ийн хувь", then numbers
+STATS_ROW = re.compile(r"^\s*(?:[\d.,%\s]+|шийдвэрлэлт|-ийн хувь)\s*$", re.I)
 CHUNK_CHARS = 1200        # CMP_CASE_CHUNKS.TEXT_MASKED is VARCHAR2(4000 bytes); Cyrillic = 2 bytes a letter
 
 
@@ -70,13 +73,22 @@ def chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
     return out
 
 
-def find_header(ws, scan=15):
-    """Row number and column indexes of the header row, or None."""
-    for r, row in enumerate(ws.iter_rows(min_row=1, max_row=scan, values_only=True), start=1):
-        cells = [str(c or "").strip().lower() for c in row]
+def find_header(ws, scan=15, depth=3):
+    """(last header row, column indexes) or None. The header may span up to `depth` rows
+    ("Бичгийн" over "төрөл", "Тэмдэглэл" a row lower), so the rows are joined column by column."""
+    top = [[str(c or "").strip().lower() for c in row]
+           for row in ws.iter_rows(min_row=1, max_row=scan, values_only=True)]
+    for r in range(len(top)):
+        if not any(word in c for c in top[r] for word in HEAD.values()):
+            continue                                   # start the window on a row that has a header word
+        window = top[r:r + depth]
+        width = max(map(len, window))
+        cells = [" ".join(row[i] for row in window if i < len(row)) for i in range(width)]
         cols = {k: next((i for i, c in enumerate(cells) if word in c), None) for k, word in HEAD.items()}
         if cols["subject"] is not None and cols["type"] is not None:
-            return r, cols
+            last = max(r + j for j, row in enumerate(window)
+                       if any(word in c for c in row for word in HEAD.values()))
+            return last + 1, cols
     return None
 
 
@@ -124,6 +136,9 @@ def prepare(path: Path, given_names: set[str]):
         if len(subject) < MIN_SUBJECT and not type_raw:
             skipped["junk"] += 1
             continue
+        if STATS_ROW.match(type_raw) or STATS_ROW.match(subject):   # summary table under each sheet
+            skipped["stats"] += 1
+            continue
         key = (sheet, subject, type_raw, note)
         if key in seen:
             skipped["duplicate"] += 1
@@ -160,6 +175,8 @@ def report(rows, skipped, n_read, show: int):
 
 def connect():
     import oracledb
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env.oracle")   # gitignored; real env vars win
     missing = [v for v in ("ORACLE_USER", "ORACLE_PASSWORD", "ORACLE_DSN") if not os.getenv(v)]
     if missing:
         raise SystemExit(f"set environment variables: {missing}")
@@ -171,13 +188,15 @@ TABLES = ("CMP_CASES", "CMP_CASE_TEXTS", "CMP_RAW_IMPORTS", "CMP_MASK_MAPS", "CM
           "CMP_JOB_LOGS", "CMP_LOOKUP_VALUES")
 
 SQL = {
-    "exists": "SELECT 1 FROM {s}.CMP_RAW_IMPORTS WHERE row_hash = :h",
+    "exists": "SELECT 1 FROM {s}.VW_CMP_RAW_IMPORT_HASHES WHERE row_hash = :h",   # loader cannot read real rows
     "case": """INSERT INTO {s}.CMP_CASES (letter_type_id, raw_letter_type, letter_number, received_date,
                subject_masked, note_masked, extra_masked, source_file_name, dedupe_hash, mask_version)
                VALUES (:tid, :traw, :num, :rdate, :subj, :note, :extra, :src, :h, :ver) RETURNING case_id INTO :id""",
-    "raw": """INSERT INTO {s}.CMP_RAW_IMPORTS (source_file_name, sheet_name, source_row_number, row_hash, raw_json,
-              import_status, error_message, case_id)
-              VALUES (:src, :sheet, :row_no, :h, :js, :st, :err, :cid) RETURNING raw_import_id INTO :id""",
+    # the id comes from the sequence first: RETURNING would need SELECT on this real-value table
+    "raw_id": "SELECT {s}.row_id_s.NEXTVAL FROM dual",
+    "raw": """INSERT INTO {s}.CMP_RAW_IMPORTS (raw_import_id, source_file_name, sheet_name, source_row_number,
+              row_hash, raw_json, import_status, error_message, case_id)
+              VALUES (:rid, :src, :sheet, :row_no, :h, :js, :st, :err, :cid)""",
     "text": """INSERT INTO {s}.CMP_CASE_TEXTS (case_id, raw_import_id, subject_text, note_text)
                VALUES (:cid, :rid, :subj, :note)""",
     "map": "INSERT INTO {s}.CMP_MASK_MAPS (case_id, placeholder, real_value) VALUES (:1, :2, :3)",
@@ -254,8 +273,9 @@ def commit(path: Path, rows, skipped, n_read, schema: str):
                 continue
             js = json.dumps({"sheet": r["sheet"], "row": r["row_no"], **r["orig"]}, ensure_ascii=False)
             if r["leaks"]:                         # keep the original (restricted table) for a person to fix
-                cur.execute(q["raw"], src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
-                            st="ERROR", err="mask re-check found: " + ",".join(r["leaks"]), cid=None, id=new_id)
+                cur.execute(q["raw"], rid=cur.execute(q["raw_id"]).fetchone()[0], src=src, sheet=r["sheet"],
+                            row_no=r["row_no"], h=r["hash"], js=js, st="ERROR",
+                            err="mask re-check found: " + ",".join(r["leaks"]), cid=None)
                 blocked += 1
                 continue
             code = match.get(r["orig"]["type"].strip().lower(), "OTHER")
@@ -264,9 +284,9 @@ def commit(path: Path, rows, skipped, n_read, schema: str):
                         subj=r["subject"], note=r["note"] or None, extra=extra, src=src, h=r["hash"],
                         ver=MASKER_VERSION, id=new_id)
             cid = int(new_id.getvalue()[0])
-            cur.execute(q["raw"], src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
-                        st="DONE", err=None, cid=cid, id=new_id)
-            rid = int(new_id.getvalue()[0])
+            rid = int(cur.execute(q["raw_id"]).fetchone()[0])
+            cur.execute(q["raw"], rid=rid, src=src, sheet=r["sheet"], row_no=r["row_no"], h=r["hash"], js=js,
+                        st="DONE", err=None, cid=cid)
             cur.execute(q["text"], cid=cid, rid=rid, subj=r["orig"]["subject"], note=r["orig"]["note"] or None)
             if r["mapping"]:
                 cur.executemany(q["map"], [[cid, ph, real[:400]] for ph, real in r["mapping"].items()])

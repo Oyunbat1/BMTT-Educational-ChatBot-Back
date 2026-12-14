@@ -1,0 +1,5 @@
+# never upload secrets; set keys in Vercel project env instead
+.env
+.env.*
+!.env.example
+.venv/
