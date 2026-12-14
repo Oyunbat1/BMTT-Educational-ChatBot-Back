@@ -88,6 +88,19 @@ def complaint_stats(group_by, types, years):
     return out
 
 
+# Each match goes to the model in full, so results are kept short: a long tool result is most of the latency and cost.
+DEFAULT_LIMIT, MAX_LIMIT = 10, 20
+CLIP = 400                # characters of subject / note per match (90% of notes are shorter)
+
+
+def clip(text, n=CLIP):
+    """Cut at a word boundary; placeholders have no spaces, so they are never split."""
+    text = text or ""
+    if len(text) <= n:
+        return text
+    return text[:n].rsplit(" ", 1)[0] + " …"
+
+
 def search_complaints(query, types, years, limit):
     rows, docs, df, avg = _index()
     want = Counter(terms(query))
@@ -110,10 +123,10 @@ def search_complaints(query, types, years, limit):
         if s > 0:
             scored.append((s, r))
     scored.sort(key=lambda x: -x[0])
-    limit = max(1, min(int(limit or 10), 30))
+    limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     return {"query_terms": list(want)[:30], "matched": len(scored),
             "matches": [{"case_id": r["case_id"], "type": r["type_name"], "year": r["year"], "month": r["month"],
-                         "subject": shown(r["subject_masked"]), "note": shown(r["note_masked"]),
+                         "subject": clip(shown(r["subject_masked"])), "note": clip(shown(r["note_masked"])),
                          "score": round(s, 2)} for s, r in scored[:limit]]}
 
 
@@ -154,7 +167,7 @@ def tool_defs() -> list[dict]:
                     "query": {"type": "string"},
                     "types": {"type": "array", "items": {"type": "string", "enum": types}},
                     "years": {"type": "array", "items": {"type": "integer"}},
-                    "limit": {"type": "integer", "description": "1-30, default 10"},
+                    "limit": {"type": "integer", "description": "1-20. 10 is usually enough; more only if asked"},
                 },
             },
         },
