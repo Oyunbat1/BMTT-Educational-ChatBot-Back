@@ -93,19 +93,25 @@ class NameTest(unittest.TestCase):
         self.assertEqual(mask_text("Сараа надад хэлсэн.", names).text, "[ИРГЭН_1] надад хэлсэн.")
 
     def test_given_name_with_short_case_ending(self):
-        names = {"тогоохүү", "сараа"}
-        src = "Өчигдөр Тогоохүүд хэлсэн, Сараад ч хэлсэн."
+        names = {"батхүү", "сараа"}
+        src = "Өчигдөр Батхүүд хэлсэн, Сараад ч хэлсэн."
         r = mask_text(src, names)
-        self.assertNotIn("Тогоохүү", r.text)
+        self.assertNotIn("Батхүү", r.text)
         self.assertNotIn("Сараа", r.text)
         self.assertEqual(r.counts.get("ИРГЭН"), 2)
         self.assertEqual(restore(r.text, r.mapping), src)
-        self.assertEqual(mask_text("Төлөөлөл Тогоохүү 99112233 дугаарт.", names).text,
+        self.assertEqual(mask_text("Төлөөлөл Батхүү 99112233 дугаарт.", names).text,
                          "Төлөөлөл [ИРГЭН_1] [УТАС_1] дугаарт.")
 
     def test_foreign_city_is_not_a_listed_name(self):
         self.assertEqual(mask_text("Хүүхэд маань Бээжин хотод сурдаг.", {"бээжин"}).text,
                          "Хүүхэд маань Бээжин хотод сурдаг.")
+
+    def test_person_found_late_is_masked_earlier_too(self):
+        m = Masker()
+        subj, note = m.mask_all(["Болд ирээгүй.", "Ангийн багш Болд утсаа авахгүй байна."])
+        self.assertEqual(subj, "[ИРГЭН_1] ирээгүй.")
+        self.assertEqual(note, "Ангийн багш [ИРГЭН_1] утсаа авахгүй байна.")
 
     def test_clean_name_list(self):
         self.assertEqual(clean_name_list({"мөнх", "сараа", "сургууль"}, ["мөнх хүчинтэй"]), {"сараа"})
@@ -174,3 +180,57 @@ class SpeedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstitutionTest(unittest.TestCase):
+    """Made-up institutions only. A numbered or named institution plus a detail can point to one person."""
+
+    @classmethod
+    def setUpClass(cls):
+        from app.privacy.mask import OrgMatcher
+        cls.orgs = OrgMatcher([("Мөрөөдлийн дагина", "Цэцэрлэг"), ("Нарлаг өргөө сургууль", "Ерөнхий боловсролын сургууль")],
+                              common_words={"тэгээд", "шинэ"})
+
+    def mask(self, t):
+        return Masker(orgs=self.orgs).mask(t)
+
+    def test_numbered_kindergarten_keeps_district(self):
+        r = self.mask("Багануур дүүргийн 131 дүгээр цэцэрлэгт ажилладаг, тэтгэвэрт гарах гэж байна.")
+        self.assertEqual(r.text, "Багануур дүүргийн [ЦЭЦЭРЛЭГ_1]т ажилладаг, тэтгэвэрт гарах гэж байна.")
+        self.assertEqual(r.mapping["[ЦЭЦЭРЛЭГ_1]"], "131 дүгээр цэцэрлэг")
+
+    def test_same_school_same_placeholder(self):
+        self.assertEqual(self.mask("45-р сургуулийн багш. 45-р сургуульд очсон.").text,
+                         "[СУРГУУЛЬ_1]ийн багш. [СУРГУУЛЬ_1]д очсон.")
+
+    def test_named_mysut_but_not_province_phrase(self):
+        self.assertEqual(self.mask("Сэлэнгэ МСҮТ-ийн захирал. Сэлэнгэ аймгийн МСҮТ-д суралцдаг.").text,
+                         "[БАЙГУУЛЛАГА_1]-ийн захирал. Сэлэнгэ аймгийн МСҮТ-д суралцдаг.")
+
+    def test_org_list_name_with_type_word(self):
+        self.assertEqual(self.mask("Хүүхэд маань Мөрөөдлийн дагина цэцэрлэгт явдаг. Нарлаг өргөө сургуулийн багш.").text,
+                         "Хүүхэд маань [ЦЭЦЭРЛЭГ_1]т явдаг. [СУРГУУЛЬ_1]ийн багш.")
+
+    def test_ordinary_phrases_stay(self):
+        t = "Тэгээд сургууль руу очсон. Манай сургууль сайн. Ерөнхий боловсролын сургууль бүр. 5 сургууль баригдана."
+        self.assertEqual(self.mask(t).text, t)
+
+    def test_chat_masker_leaves_institutions(self):
+        t = "131 дүгээр цэцэрлэгт хэдэн багш байна?"
+        self.assertEqual(Masker().mask(t).text, t)
+
+    def test_leak_check_sees_unmasked_institution(self):
+        self.assertIn("ЦЭЦЭРЛЭГ", find_leaks("131 дүгээр цэцэрлэгт", orgs=self.orgs))
+        self.assertEqual(find_leaks("[ЦЭЦЭРЛЭГ_1]т", orgs=self.orgs), [])
+
+    def test_people_first_then_institutions(self):
+        r = Masker(orgs=self.orgs).mask_all(["Багш Б.Болд 45-р сургуульд ажилладаг. Болд тэтгэвэрт гарна."])[0]
+        self.assertEqual(r, "Багш [ИРГЭН_1] [СУРГУУЛЬ_1]д ажилладаг. [ИРГЭН_1] тэтгэвэрт гарна.")
+
+    def test_clause_is_not_an_institution_name(self):
+        t = "Багш Б.Дорждагватай холбогдож гомдлыг сургууль руу явуулсан. НБГ болон сургууль. ЕБ-ын сургууль."
+        self.assertNotIn("СУРГУУЛЬ", Masker(orgs=self.orgs).mask(t).text)
+
+    def test_restorer_holds_long_placeholder(self):
+        r = Restorer({"[БАЙГУУЛЛАГА_12]": "X"})
+        self.assertEqual(r.feed("a [БАЙГУУЛ") + r.feed("ЛАГА_12] b") + r.flush(), "a X b")

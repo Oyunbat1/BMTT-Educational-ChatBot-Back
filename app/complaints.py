@@ -8,19 +8,31 @@ Placeholders inside stored complaints are shown as [ИРГЭН-1] (hyphen), so t
 [ИРГЭН_1] placeholders of the current chat, which are restored to the user's own words.
 """
 import math
+import os
 import re
+from contextvars import ContextVar
 from collections import Counter
 from functools import lru_cache
 
 from . import data
-from .privacy.mask import stem
+from .privacy.mask import KINDS, stem
 
-PH_RE = re.compile(r"\[(ИРГЭН|РД|УТАС|ИМЭЙЛ|ДУГААР)_(\d+)\]")
-ANY_PH_RE = re.compile(r"\[(?:ИРГЭН|РД|УТАС|ИМЭЙЛ|ДУГААР)[_-]\d+\]")
+PH_RE = re.compile(rf"\[({'|'.join(KINDS)})_(\d+)\]")
+ANY_PH_RE = re.compile(rf"\[(?:{'|'.join(KINDS)})[_-]\d+\]")
 WORD_RE = re.compile(r"[а-яёөүa-z]{3,}")
 STOP = set("""тухай талаар байна байгаа байсан болон юм гэж гэх гэсэн бол нь ба эсвэл энэ тэр миний манай
 бид түүний зэрэг хүсэлт гомдол санал өргөдөл мэдээлэл асуудал хэдэн хэд ямар""".split())
 GROUPS = {"type": "type_name", "year": "year", "month": "month"}
+
+# Who may read complaint text: the usernames the web proxy sends in X-User, comma-separated; "*" = everyone.
+# Everyone else gets counts only (a complaint's wording can point to its author). Unset = nobody.
+HANDLERS_ENV = "COMPLAINT_HANDLERS"
+FULL_TEXT: ContextVar[bool] = ContextVar("complaint_full_text", default=False)
+
+
+def can_read_text(user: str) -> bool:
+    allowed = {u.strip() for u in os.getenv(HANDLERS_ENV, "").split(",") if u.strip()}
+    return "*" in allowed or (bool(user) and user in allowed)
 
 
 @lru_cache
@@ -123,6 +135,11 @@ def search_complaints(query, types, years, limit):
         if s > 0:
             scored.append((s, r))
     scored.sort(key=lambda x: -x[0])
+    if not FULL_TEXT.get():
+        return {"query_terms": list(want)[:30], "matched": len(scored),
+                "by_type": dict(Counter(r["type_name"] for _, r in scored).most_common()),
+                "by_year": dict(sorted(Counter(r["year"] for _, r in scored).items())),
+                "text_hidden": "This user may see counts only, not complaint text."}
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     return {"query_terms": list(want)[:30], "matched": len(scored),
             "matches": [{"case_id": r["case_id"], "type": r["type_name"], "year": r["year"], "month": r["month"],

@@ -19,6 +19,7 @@ Based on the teammate's app/privacy/mask.py (masking.md); changes from that vers
 Placeholders (numbered per complaint / per conversation):
   [ИРГЭН_n] person name    [РД_n] register number    [УТАС_n] phone
   [ИМЭЙЛ_n] e-mail         [ДУГААР_n] 10-19 digit number (bank account, card)
+  [ЦЭЦЭРЛЭГ_n] [СУРГУУЛЬ_n] [БАЙГУУЛЛАГА_n]  named institutions (stored complaints only, see OrgMatcher)
 
 Nothing here calls the network. MaskResult.mapping holds the real values: store it only in the restricted
 mapping table (CMP_PII_OWNER.CMP_MASK_MAP), never in logs.
@@ -33,7 +34,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MASKER_VERSION = "2026-12-14"
+MASKER_VERSION = "2026-12-14b"
 
 UP = "А-ЯЁӨҮ"
 LO = "а-яёөү"
@@ -100,7 +101,103 @@ CUE_AFTER_RE = re.compile(rf"(?<![{L}])({NAME_WORD})\s+(?i:{CUE_AFTER})")
 CAP_WORD_RE = re.compile(rf"(?<![{L}\[_]){NAME_WORD}(?![{L}])")
 LOWER_WORD_RE = re.compile(rf"(?<![{L}])[{LO}]+(?![{L}])")
 
-PLACEHOLDER_RE = re.compile(r"\[(?:ИРГЭН|РД|УТАС|ИМЭЙЛ|ДУГААР)_\d+\]")
+ORG_KINDS = ("ЦЭЦЭРЛЭГ", "СУРГУУЛЬ", "БАЙГУУЛЛАГА")
+KINDS = ("ИРГЭН", "РД", "УТАС", "ИМЭЙЛ", "ДУГААР") + ORG_KINDS
+PLACEHOLDER_RE = re.compile(rf"\[(?:{'|'.join(KINDS)})_\d+\]")
+
+# ---------------------------------------------------------------------------
+# Institutions (stored complaints only, never chat messages: "131-р цэцэрлэгт хэдэн багш" must stay a question).
+# A numbered or named school / kindergarten / МСҮТ plus a detail ("тэтгэвэрт гарах гэж байгаа") points to one person.
+# Province, district and sum phrases stay: "Багануур дүүргийн [ЦЭЦЭРЛЭГ_1]т".
+# ---------------------------------------------------------------------------
+ORG_TYPE = (r"(?P<type>их\s+сургуул|дээд\s+сургуул|политехник\s+коллеж|цэцэрлэг|сургуул|лицей|цогцолбор|коллеж|мсүт|"
+            r"институт|академи|ебс|сөбс|ахлах\s+сургуул)")
+ORG_TAIL = r"(?P<tail>-?[а-яёөү]*)"
+TYPE_WORD_RE = re.compile(r"(?:цэцэрлэг|сургуул|лицей|цогцолбор|коллеж|мсүт|институт|академи|ебс|сөбс)[а-яёөү]*$")
+ADMIN = re.compile(r"^(?:аймг|аймаг|сум|сумы|дүүрг|дүүрэг|хорооны|хороо|хот|хотын|нийслэл|баг|багий)", re.I)
+ORG_GENERIC = set("""ерөнхий боловсролын бүрэн дунд суурь ахлах бага тусгай хувийн улсын төрийн хүүхдийн хүүхэд
+олон бусад өөр нэг хоёр гурав тэр энэ уг тус манай миний таны танай бидний тэдний шинэ хуучин том жижиг
+сайн муу ойр ойролцоо хөдөөгийн хотын орон нутгийн нутгийн мэргэжлийн техникийн сургалт үйлдвэрлэлийн
+иймээс тиймээс мөн гэхдээ харин нэгэн төрөлжсөн удирдлагагүй еб ебс неб му болон буй ын ийн бүрэлдэхүүн""".split())
+# a lower-case verb or case form ends a name: "Дорждагватай холбогдож гомдлыг сургууль" is a clause, not a school
+CLAUSE_WORD = re.compile(r"(?:ж|ч|х|сан|сэн|сон|сөн|даг|дэг|дог|дөг|тай|тэй|той|ыг|ийг|аас|ээс|оос|өөс)$")
+NOT_FIRST = re.compile(r"(?:ыг|ийг|тай|тэй|той|аас|ээс|оос|өөс)$")
+# "ЕБ-ын", "ОХУ-д", "БЯ-наас": an abbreviation with a case ending is another body, not this institution's name
+ABBR_CASE = re.compile(r"^[А-ЯЁӨҮ]{2,8}-?[а-яёөү]+$")
+ORDINAL = r"(?:№\s?)?\d{1,3}\s*-?\s*(?:дугаар|дүгээр|р|ын|ийн|н)(?![а-яёөү])"
+NUM_ORG_RE = re.compile(rf"(?<![{L}\d])(?P<name>{ORDINAL})\s+(?:(?:ерөнхий\s+боловсролын|бүрэн\s+дунд|суурь|ахлах|бага|тусгай)\s+)?"
+                        rf"(?i:{ORG_TYPE}){ORG_TAIL}(?![{L}])", re.I)
+NAMED_ORG_RE = re.compile(rf"(?<![{L}\w])(?P<name>[«\"“][^»\"”\n]{{2,40}}[»\"”]|[{UP}][{L}-]+(?:\s+[{L}][{L}-]*){{0,2}}?)"
+                          rf"\s+(?i:{ORG_TYPE}){ORG_TAIL}(?![{L}])")
+
+
+def _org_kind(t: str) -> str:
+    """Type word ('цэцэрлэгт', 'МСҮТ') or ESIS org type ('Ерөнхий боловсролын сургууль', 'Их, дээд сургууль')."""
+    t = t.lower()
+    if t.startswith("ерөнхий боловсролын"):
+        return "СУРГУУЛЬ"
+    if t.startswith("цэцэрлэг"):
+        return "ЦЭЦЭРЛЭГ"
+    if t.startswith(("их", "дээд", "политехник", "коллеж", "мсүт", "институт", "академи")):
+        return "БАЙГУУЛЛАГА"
+    return "СУРГУУЛЬ"
+
+
+def _tail(m) -> str:
+    """Case ending kept after the placeholder: 'цэцэрлэгт' -> 'т', 'сургуульд' -> 'д', 'сургуулийн' -> 'ийн'."""
+    t = m.group("tail") or ""
+    return t[1:] if t.startswith("ь") else t
+
+
+def _org_base(text: str) -> str:
+    """'131 дүгээр цэцэрлэгт' -> '131 дүгээр цэцэрлэг'; 'сургуулийн' -> 'сургууль' (the mapping value)."""
+    t = re.sub(r"сургуул[а-яёөү]*$", "сургууль", text, flags=re.I)
+    return re.sub(r"(цэцэрлэг|коллеж|лицей|цогцолбор|институт|академи)[а-яёөү]*$", r"\1", t, flags=re.I)
+
+
+class OrgMatcher:
+    """Full institution names from the ESIS org list (AGENT_ORG), plus the regex rules above.
+    common_words: lower-case words seen often in the complaints, so "Тэгээд сургууль" is not a name."""
+
+    def __init__(self, org_names=(), common_words=frozenset()):
+        """org_names: names, or (name, ESIS org type) pairs: the type picks the placeholder kind."""
+        self.common = frozenset(common_words)
+        self.kind: dict[str, str] = {}
+        for item in org_names:
+            n, typ = (item, "") if isinstance(item, str) else item
+            w = re.sub(r"[«»\"“”/()]", " ", _norm(n or "").lower()).split()
+            core = [x for x in w if x not in ORG_GENERIC and not TYPE_WORD_RE.match(x) and not ADMIN.match(x)]
+            if any(ADMIN.match(x) for x in w):          # "Түшиг сумын сургууль": keep the sum, see NUM_ORG_RE
+                continue
+            if len(w) >= 2 and core and any(len(x) >= 4 for x in core) and not all(x.isdigit() for x in core):
+                self.kind[" ".join(w)] = _org_kind(typ or w[-1])
+        alts = sorted(self.kind, key=len, reverse=True)
+        # the last word may carry a case ending ("сургууль" -> "сургуул" + ending); a type word may follow
+        pat = "|".join(re.escape(a).replace("сургууль", "сургуул").replace(r"\ ", r"\s+") for a in alts)
+        self.list_re = re.compile(
+            rf"(?<![{L}\d])(?P<name>(?:{pat}))(?:\s+{ORG_TYPE})?{ORG_TAIL}(?![{L}])", re.I) if alts else None
+
+    def named_ok(self, name: str, at_start: bool) -> str | None:
+        """The part of a 'name + type' match that is really a name, or None."""
+        if name[0] in "«\"“":
+            return name
+        toks = name.split()
+        for i in range(len(toks) - 1, -1, -1):          # keep the province / district / sum phrase outside
+            if ADMIN.match(toks[i]) or ABBR_CASE.match(toks[i]):
+                toks = toks[i + 1:]
+                break
+        for i in range(len(toks) - 1, -1, -1):          # "Тэгээд манай" -> nothing after "манай"
+            w = toks[i]
+            if w.lower() in ORG_GENERIC or (w[:1].islower() and CLAUSE_WORD.search(w)):
+                toks = toks[i + 1:]
+                break
+        if not toks or not toks[0][:1].isupper():
+            return None
+        first = toks[0].lower()                         # the name must start with a proper word: not "Тэгээд"
+        if _cands(first, WORD_TAILS) & NOT_NAMES or first in self.common or NOT_FIRST.search(first):
+            return None
+        return " ".join(toks)
+
 
 
 def stem(word: str) -> str:
@@ -172,7 +269,9 @@ class Masker:
     """One Masker per complaint (all its fields) or per chat conversation (all its messages),
     so the same person keeps the same placeholder everywhere."""
 
-    def __init__(self, given_names: set[str] | None = None, keep_words: set[str] | None = None):
+    def __init__(self, given_names: set[str] | None = None, keep_words: set[str] | None = None,
+                 orgs: "OrgMatcher | None" = None):
+        self.orgs = orgs                          # None = leave institutions alone (chat messages)
         self.given_names = given_names or set()
         self.keep_words = keep_words or set()     # never masked by the weak rules (places, school names)
         self.mapping: dict[str, str] = {}
@@ -224,6 +323,51 @@ class Masker:
         if not strong and c & self.keep_words:
             return False
         return True
+
+    def _org(self, kind: str, base: str, key: str, tail: str) -> str:
+        return self._ph(kind, _org_base(base), key) + tail
+
+    def _institutions(self, t: str) -> str:
+        o = self.orgs
+        if o.list_re:
+            def from_list(m):
+                name, typ = m.group("name"), m.group("type")
+                if not (name[0].isupper() or name[0].isdigit()):  # "ирээдүй сургууль" is a phrase, not the name
+                    return m.group()
+                key = re.sub(r"\s+", " ", name.lower())
+                key = key + "ь" if key.endswith("сургуул") else key
+                kind = _org_kind(typ) if typ else o.kind.get(key, "БАЙГУУЛЛАГА")
+                whole = m.group()[: len(m.group()) - len(m.group("tail") or "")]
+                return self._org(kind, whole, f"list:{key}", _tail(m))
+            t = o.list_re.sub(from_list, t)
+
+        def numbered(m):
+            num = re.search(r"\d+", m.group("name")).group()
+            kind = _org_kind(m.group("type"))
+            whole = m.group()[: len(m.group()) - len(m.group("tail") or "")]
+            return self._org(kind, whole, f"{kind}:{num}", _tail(m))
+        t = NUM_ORG_RE.sub(numbered, t)
+
+        def named(m):
+            before = t_now[: m.start()].rstrip(" \t")
+            at_start = not before or before[-1] in ".!?\n:;"
+            name = o.named_ok(m.group("name"), at_start)
+            if not name:
+                return m.group()
+            kind = _org_kind(m.group("type"))
+            whole = m.group()[: len(m.group()) - len(m.group("tail") or "")]
+            prefix = whole[: whole.index(name)] if name in whole else ""
+            base = whole[len(prefix):]
+            return prefix + self._org(kind, base, f"{kind}:{name.lower()}", _tail(m))
+        t_now = t
+        t = NAMED_ORG_RE.sub(named, t)
+        return t
+
+    def mask_all(self, texts: list[str | None]) -> list[str]:
+        """Mask all fields of one record twice: a person first recognised late ("... багш Болд") is then also
+        masked where the name came earlier ("Болд ирээгүй. ... багш Болд"). Placeholders are left as they are."""
+        first = [self.mask(t).text for t in texts]
+        return [self.mask(t).text for t in first]
 
     def add_known_name(self, value: str) -> str:
         """For a column that holds only a person's name (e.g. sender). Every word of it is then
@@ -279,12 +423,17 @@ class Masker:
                 return w
             lw, st = w.lower(), stem(w).lower()
             parts = [p for p in lw.split("-") if len(p) >= 4]
-            forms = _cands(lw) | {st}                   # all endings, short ones too: "Тогоохүүд", "Сараад"
+            forms = _cands(lw) | {st}                   # all endings, short ones too: "Батхүүд", "Сараад"
             listed = bool(forms & self.given_names) or any(p in self.given_names for p in parts)
             if listed and lw not in lower_here and st not in lower_here:
                 return self._name(w)
             return w
         t = CAP_WORD_RE.sub(any_name, t)
+
+        # institutions last: people are masked exactly as without them, and a person's name inside a
+        # school name ("[ИРГЭН_1]ийн нэрэмжит 5-р сургууль") stays a person placeholder
+        if self.orgs is not None:
+            t = self._institutions(t)
 
         return MaskResult(t, dict(self.mapping))
 
@@ -301,7 +450,7 @@ def restore(text: str, mapping: dict[str, str]) -> str:
 class Restorer:
     """Restore placeholders in a text stream. A placeholder split across chunks ('[ИРГ' + 'ЭН_1]')
     is held back until it is complete."""
-    MAX_PH = 16
+    MAX_PH = 20
 
     def __init__(self, mapping: dict[str, str]):
         self.mapping = mapping
@@ -330,7 +479,8 @@ class LeakError(Exception):
         self.kinds = kinds
 
 
-def find_leaks(masked: str, given_names: set[str] | None = None, keep_words: set[str] | None = None) -> list[str]:
+def find_leaks(masked: str, given_names: set[str] | None = None, keep_words: set[str] | None = None,
+               orgs: "OrgMatcher | None" = None) -> list[str]:
     """Run the detectors again on masked text. Returns the kinds still found (never the values)."""
     probe = PLACEHOLDER_RE.sub("§", masked)   # "дарга [ИРГЭН_1] Ерөнхий" must not read as "дарга Ерөнхий"
     kinds = []
@@ -338,8 +488,8 @@ def find_leaks(masked: str, given_names: set[str] | None = None, keep_words: set
     if RD_RE.search(probe): kinds.append("РД")
     if PHONE_RE.search(probe): kinds.append("УТАС")
     if LONGNUM_RE.search(probe): kinds.append("ДУГААР")
-    if Masker(given_names, keep_words).mask(probe).counts.get("ИРГЭН"):
-        kinds.append("ИРГЭН")
+    counts = Masker(given_names, keep_words, orgs).mask(probe).counts
+    kinds += [k for k in ("ИРГЭН",) + ORG_KINDS if counts.get(k)]
     return kinds
 
 
