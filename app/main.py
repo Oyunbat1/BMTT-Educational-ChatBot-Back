@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from .data import meta, row_counts, text_words
 from .demo import demo_chat
 from .llm import MODEL, claude_chat
+from . import complaints
 from .privacy import LeakError, Restorer, load_name_list, mask_messages, restore
 from .prompts import system_prompt
 
@@ -82,7 +83,7 @@ def health():
     m = meta()
     return {"status": "ok", "mode": MODE, "model": MODEL if MODE == "claude" else None,
             "current_year": m["current_year"], "rows": row_counts(),
-            **{k: m["profile"][k] for k in ("examples", "intro", "welcome_note") if k in m["profile"]}}
+            **complaints.welcome(m["profile"])}
 
 
 BLOCKED_TEXT = ("Таны мессежид хувийн мэдээлэл (нэр, утас, регистр г.м.) үлдсэн тул илгээсэнгүй. "

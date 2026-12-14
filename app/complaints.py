@@ -172,3 +172,30 @@ def tool_defs() -> list[dict]:
             },
         },
     ]
+
+
+def welcome(profile: dict) -> dict:
+    """Welcome screen fields with complaints mentioned, when the complaints table is loaded.
+    The frontend shows the first 4 examples, so two complaint questions go in places 2 and 4."""
+    out = {k: profile[k] for k in ("examples", "intro", "welcome_note") if k in profile}
+    if not available():
+        return out
+    i = info()
+    y0, y1 = min(i["years"]), max(i["years"])
+    asks = [f"{y1} онд төрлөөр нь хэдэн өргөдөл, гомдол ирсэн бэ?",
+            "Цалингийн талаар ямар гомдол ирж, яаж шийдсэн бэ?"]
+    ex = list(out.get("examples", []))
+    out["examples"] = ex[:1] + asks[:1] + ex[1:2] + asks[1:] + ex[2:] if ex else asks
+    out["intro"] = ("Сургууль, цэцэрлэг, багш, ажилтан болон иргэдийн өргөдөл, гомдлын талаарх "
+                    "асуултаа монголоор бичээрэй.")
+    if out.get("welcome_note"):           # no note = mock data; the frontend then shows its mock warning
+        years = f"{y0}–{y1}" if y0 != y1 else str(y0)
+        total = f"{i['total']:,}".replace(",", " ")          # 6 154
+        part = f"{years} оны {total} өргөдөл, гомдол (хувийн мэдээллийг нууцалсан)"
+        note = out["welcome_note"]
+        if "бүртгэл." in note:               # "...ажилтны бүртгэл." -> "...ажилтны бүртгэл, 2023–2026 оны ..."
+            out["welcome_note"] = note.replace("бүртгэл.", f"бүртгэл, {part}.", 1)
+        else:
+            out["welcome_note"] = f"{note} Мөн {part}."
+    return out
+
