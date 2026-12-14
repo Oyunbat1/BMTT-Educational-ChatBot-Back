@@ -6,6 +6,7 @@ Tables (school columns are already joined into the fact tables at ingest time):
 """
 import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -97,6 +98,21 @@ def meta() -> dict:
         "dictionary": query('SELECT "table", "column", type, description_mn, example FROM dictionary ORDER BY 1, 2'),
         "source_file": next((r["value"] for r in query("SELECT value FROM _meta WHERE key = 'source_file'")), None),
     }
+
+
+@lru_cache
+def text_words(max_distinct: int = 20000) -> frozenset[str]:
+    """Lower-case words of every text column (aimag, soum, school names...). The chat masker never treats
+    these as person names on its weak rules, so "Дарханы Шарын гол" is not masked."""
+    words: set[str] = set()
+    for t in METRIC:
+        for c in columns(t):
+            vals = distinct(t, c)
+            if len(vals) > max_distinct or (vals and vals[0].lstrip("-").isdigit()):
+                continue
+            for v in vals:
+                words.update(w for w in re.split(r"[^\wёөүЁӨҮ]+", v.lower()) if len(w) >= 3 and not w.isdigit())
+    return frozenset(words)
 
 
 def row_counts() -> dict:
