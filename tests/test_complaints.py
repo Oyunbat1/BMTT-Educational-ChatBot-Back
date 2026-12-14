@@ -48,6 +48,13 @@ class ComplaintToolTest(unittest.TestCase):
         out = run_tool("search_complaints", {"query": "", "types": [], "years": [], "limit": 99})
         self.assertEqual(len(out["matches"]), 20)
 
+    def test_welcome_mentions_complaints(self):
+        w = complaints.welcome({"examples": ["a", "b", "c"], "welcome_note": "Бодит өгөгдөл: ажилтны бүртгэл. Өөр зүйл."})
+        self.assertIn("гомдол", w["examples"][1])
+        self.assertIn("гомдол", w["examples"][3])
+        self.assertIn("ажилтны бүртгэл, ", w["welcome_note"])
+        self.assertNotIn("welcome_note", complaints.welcome({"examples": []}))   # mock: frontend keeps its warning
+
     def test_filters_and_limit(self):
         out = run_tool("search_complaints", {"query": "", "types": ["Санал"], "years": [2023], "limit": 2})
         self.assertLessEqual(len(out["matches"]), 2)
