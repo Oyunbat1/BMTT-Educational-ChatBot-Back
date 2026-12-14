@@ -33,14 +33,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.privacy.mask import (MASKER_VERSION, Masker, clean_name_list, find_leaks,  # noqa: E402
                               load_name_list, suspicious_words)
 
-REPO = Path(__file__).resolve().parents[2]
-HEAD = {"subject": "тэргүүн", "type": "төрөл", "note": "тэмдэглэл",
+REPO = Path(__file__).resolve().parents[1]                    # the backend git repo
+HEAD = {"subject": "тэргүү",   # header is written "Тэргүү, товч утга"
+        "type": "төрөл", "note": "тэмдэглэл",
         "date": "огноо", "number": "дугаар"}            # date / number are optional (not in the 2023 sheet)
 # lookup_code -> meaning, as in the DBA's CMP_LOOKUP_VALUES (CMP_LETTER_TYPE). Unknown types go to OTHER ("Бусад");
 # CMP_ADD_LETTER_TYPE + CMP_RETYPE_OTHER move them later.
 TYPES = {"GOMDOL": "Гомдол", "ORGODOL": "Өргөдөл", "HUSELT": "Хүсэлт", "SANAL": "Санал", "MEDEELEL": "Мэдээлэл",
          "OTHER": "Бусад"}
 MIN_SUBJECT = 10          # shorter subject with no type = junk ("гарт нь" ...)
+# the summary table at the bottom of each sheet: "Хугацаа | Шийдвэрлэлт", "хэтэрсэн | -ийн хувь", then numbers
+STATS_ROW = re.compile(r"^\s*(?:[\d.,%\s]+|шийдвэрлэлт|-ийн хувь)\s*$", re.I)
 CHUNK_CHARS = 1200        # CMP_CASE_CHUNKS.TEXT_MASKED is VARCHAR2(4000 bytes); Cyrillic = 2 bytes a letter
 
 
@@ -70,13 +73,22 @@ def chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
     return out
 
 
-def find_header(ws, scan=15):
-    """Row number and column indexes of the header row, or None."""
-    for r, row in enumerate(ws.iter_rows(min_row=1, max_row=scan, values_only=True), start=1):
-        cells = [str(c or "").strip().lower() for c in row]
+def find_header(ws, scan=15, depth=3):
+    """(last header row, column indexes) or None. The header may span up to `depth` rows
+    ("Бичгийн" over "төрөл", "Тэмдэглэл" a row lower), so the rows are joined column by column."""
+    top = [[str(c or "").strip().lower() for c in row]
+           for row in ws.iter_rows(min_row=1, max_row=scan, values_only=True)]
+    for r in range(len(top)):
+        if not any(word in c for c in top[r] for word in HEAD.values()):
+            continue                                   # start the window on a row that has a header word
+        window = top[r:r + depth]
+        width = max(map(len, window))
+        cells = [" ".join(row[i] for row in window if i < len(row)) for i in range(width)]
         cols = {k: next((i for i, c in enumerate(cells) if word in c), None) for k, word in HEAD.items()}
         if cols["subject"] is not None and cols["type"] is not None:
-            return r, cols
+            last = max(r + j for j, row in enumerate(window)
+                       if any(word in c for c in row for word in HEAD.values()))
+            return last + 1, cols
     return None
 
 
@@ -123,6 +135,9 @@ def prepare(path: Path, given_names: set[str]):
             continue
         if len(subject) < MIN_SUBJECT and not type_raw:
             skipped["junk"] += 1
+            continue
+        if STATS_ROW.match(type_raw) or STATS_ROW.match(subject):   # summary table under each sheet
+            skipped["stats"] += 1
             continue
         key = (sheet, subject, type_raw, note)
         if key in seen:
