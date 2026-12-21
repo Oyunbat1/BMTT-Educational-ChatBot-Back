@@ -17,14 +17,17 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import anthropic
+import httpx2
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from google.genai import errors as gemini_errors
 from pydantic import BaseModel, Field
 
 from .data import meta, row_counts, text_words
 from .demo import demo_chat
 from .llm import MODEL, claude_chat
+from .llm_gemini import GEMINI_MODEL, gemini_chat
 from . import complaints
 from .privacy import LeakError, Restorer, load_name_list, mask_messages, restore
 from .prompts import system_prompt
@@ -35,6 +38,10 @@ log = logging.getLogger("bmtt-chatbot")
 _auto = "claude" if (os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN")) else "demo"
 MODE = os.getenv("LLM_MODE", "auto")
 MODE = _auto if MODE == "auto" else MODE
+CHATS = {"claude": claude_chat, "gemini": gemini_chat, "demo": demo_chat}
+if MODE not in CHATS:
+    raise RuntimeError(f"LLM_MODE={MODE!r} is unknown, use one of {list(CHATS)}")
+ACTIVE_MODEL = {"claude": MODEL, "gemini": GEMINI_MODEL}.get(MODE)
 
 # Personal data is masked on this server before any text reaches the LLM, and the answer is restored on the way
 # back. MASK_PII=0 turns it off (local debugging only). NAMES_PATH: optional given-name list, one per line,
@@ -48,7 +55,7 @@ async def lifespan(_app):
     system_prompt()                                # build once: identical bytes keep the prompt cache warm
     keep = text_words() if MASK_PII else ()
     log.info("db=%s source=%s rows=%s mode=%s model=%s mask_pii=%s keep_words=%s given_names=%s", m["path"],
-             m["source_file"], row_counts(), MODE, MODEL if MODE == "claude" else "-", MASK_PII, len(keep),
+             m["source_file"], row_counts(), MODE, ACTIVE_MODEL or "-", MASK_PII, len(keep),
              len(GIVEN_NAMES))
     yield
 
@@ -81,7 +88,7 @@ class ChatRequest(BaseModel):
 @app.get("/health")
 def health():
     m = meta()
-    return {"status": "ok", "mode": MODE, "model": MODEL if MODE == "claude" else None,
+    return {"status": "ok", "mode": MODE, "model": ACTIVE_MODEL,
             "current_year": m["current_year"], "rows": row_counts(),
             **complaints.welcome(m["profile"])}
 
@@ -123,8 +130,7 @@ async def chat(req: ChatRequest, x_user: str = Header(default="")):
         complaints.FULL_TEXT.set(full_text)            # read by the complaint tools and the system prompt
         yield sse({"type": "status", "text": "Асуултыг ойлгож байна…"})
         try:
-            source = claude_chat(history) if MODE == "claude" else demo_chat(history)
-            async for ev in source:
+            async for ev in CHATS[MODE](history):
                 if ev["type"] == "usage":
                     usage, model = ev["usage"], ev["model"]
                     continue
@@ -150,6 +156,14 @@ async def chat(req: ChatRequest, x_user: str = Header(default="")):
             yield sse({"type": "error", "text": f"Claude API алдаа ({e.status_code}). Дахин оролдоно уу."})
         except anthropic.APIConnectionError:
             yield sse({"type": "error", "text": "Claude API-тай холбогдож чадсангүй. Интернэт холболтоо шалгана уу."})
+        except gemini_errors.APIError as e:
+            log.error("gemini api error code=%s status=%s", e.code, e.status)
+            text = {401: "API key буруу эсвэл хүчингүй байна.", 403: "API key буруу эсвэл хүчингүй байна.",
+                    429: "Хүсэлт хэт олон байна. Түр хүлээгээд дахин оролдоно уу."}.get(
+                        e.code, f"Gemini API алдаа ({e.code}). Дахин оролдоно уу.")
+            yield sse({"type": "error", "text": text})
+        except httpx2.TransportError:
+            yield sse({"type": "error", "text": "Gemini API-тай холбогдож чадсангүй. Интернэт холболтоо шалгана уу."})
         except Exception:
             log.exception("chat failed")
             yield sse({"type": "error", "text": "Дотоод алдаа гарлаа."})
