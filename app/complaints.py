@@ -180,6 +180,21 @@ def clip(text, n=CLIP):
     return text[:n].rsplit(" ", 1)[0] + " …"
 
 
+# A count question about letters ("… хэдэн гомдол байна вэ"). The prompt rule alone lost to a message that opens like
+# a letter ("Ойрын өдрүүдэд их хүйтэн болж байна. …"), so the code spots it and adds a note to that message.
+_COUNT = re.compile(r"(?<!\w)(хэдэн|хэд|хэчнээн|heden|hed|hedn|hechneen)(?!\w)", re.I)
+_LETTER = re.compile(r"гомдол|гомдл|өргөдөл|өргөдл|хүсэлт|санал|бичиг|gomdol|goldol|gomdl|urgudul|orgodol|husel|sanal|bichig",
+                     re.I)
+COUNT_HINT = ("\n\n(Систем: энэ бол бичгийн ТООНЫ асуулт. `search_complaints`-ийн query-д сэдвийн гол 2-4 үгийг л бич, "
+              "цаг агаар, нөхцөл байдлын тайлбарыг бүү оруул. Хариултад зөвхөн `similar` тоог \"ойролцоогоор\" гэж нэг удаа хэл. "
+              "Шийдвэр, үндэслэл, хариуны төсөл бүү бич.)")
+
+
+def count_hint(message: str) -> str:
+    """COUNT_HINT when the message asks how many letters there are, else ""."""
+    return COUNT_HINT if available() and _COUNT.search(message) and _LETTER.search(message) else ""
+
+
 def search_complaints(query, types=(), years=(), limit=10):
     rows, docs, df, avg = _index()
     want = Counter(terms(query))
