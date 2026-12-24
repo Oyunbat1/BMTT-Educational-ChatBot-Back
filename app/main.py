@@ -28,6 +28,7 @@ from .data import meta, row_counts, text_words
 from .demo import demo_chat
 from .llm import MODEL, claude_chat
 from .llm_gemini import GEMINI_MODEL, gemini_chat
+from .tense import PlainPast
 from . import complaints
 from .privacy import LeakError, Restorer, load_name_list, mask_messages, restore
 from .prompts import system_prompt
@@ -127,6 +128,7 @@ async def chat(req: ChatRequest, x_user: str = Header(default="")):
         first_text = None
         tools, usage, model = [], {}, None
         restorer = Restorer(mapping)                   # the user sees real values; the LLM only saw placeholders
+        tense = PlainPast()                            # "-жээ" -> "-сан/-сэн", on masked text before names come back
         complaints.FULL_TEXT.set(full_text)            # read by the complaint tools and the system prompt
         yield sse({"type": "status", "text": "Асуултыг ойлгож байна…"})
         try:
@@ -135,7 +137,7 @@ async def chat(req: ChatRequest, x_user: str = Header(default="")):
                     usage, model = ev["usage"], ev["model"]
                     continue
                 if ev["type"] == "text":
-                    ev = {**ev, "text": restorer.feed(ev["text"])}
+                    ev = {**ev, "text": restorer.feed(tense.feed(ev["text"]))}
                     if not ev["text"]:
                         continue
                     if first_text is None:
@@ -145,7 +147,7 @@ async def chat(req: ChatRequest, x_user: str = Header(default="")):
                     yield sse({"type": "status", "text": "Өгөгдөл шүүж байна…"})
                     ev = {**ev, "summary": restore(ev["summary"], mapping)}
                 yield sse(ev)
-            if tail := restorer.flush():
+            if tail := restorer.feed(tense.flush()) + restorer.flush():
                 yield sse({"type": "text", "text": tail})
         except anthropic.AuthenticationError:
             yield sse({"type": "error", "text": "API key буруу эсвэл хүчингүй байна."})

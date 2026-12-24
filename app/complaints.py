@@ -2,7 +2,11 @@
 scripts/ingest_complaints.py). The text is already masked; nothing here can see real names.
 
 complaint_stats    - counts by type / year / month
-search_complaints  - keyword search, or "similar cases" when given a whole complaint text (BM25 on word stems)
+search_complaints  - keyword search, or "similar cases" when given a whole complaint text (BM25 on word stems),
+                     with each case's outcome label and the most common outcome among the best matches
+
+Outcome labels come from the officer's note by fixed keyword rules (no model), so the same note always
+gets the same label and no complaint text leaves the server for it.
 
 Placeholders inside stored complaints are shown as [ИРГЭН-1] (hyphen), so they never collide with the
 [ИРГЭН_1] placeholders of the current chat, which are restored to the user's own words.
@@ -54,11 +58,74 @@ def shown(text: str) -> str:
     return PH_RE.sub(r"[\1-\2]", text or "")
 
 
+# Outcome of a case, from its note. The first rule that matches wins, so the order matters: a note that says
+# both "forwarded" and "fixed" ("Сургуульд шилжүүлж, дүнг зассан") was fixed.
+DECLINED, PENDING, ACTION, RESOLVED, FORWARDED, EXPLAINED, ACCEPTED, UNKNOWN = (
+    "Татгалзсан", "Хүлээгдэж буй", "Арга хэмжээ авсан", "Шийдвэрлэсэн", "Шилжүүлсэн", "Тайлбар өгсөн",
+    "Санал хүлээн авсан", "Тодорхойгүй")
+OUTCOMES = [DECLINED, PENDING, ACTION, RESOLVED, FORWARDED, EXPLAINED, ACCEPTED, UNKNOWN]
+# The decision line for a new letter, worded here so the model does not choose the verdict's wording.
+ACTIONS = {DECLINED: "Татгалзах", PENDING: "Судалж шийдвэрлэх", ACTION: "Шалгаж, арга хэмжээ авах",
+           RESOLVED: "Хүсэлтийг шийдвэрлэх", FORWARDED: "Харьяалах байгууллагад шилжүүлэх",
+           EXPLAINED: "Тайлбар өгөх", ACCEPTED: "Саналыг хүлээн авах"}
+_ORG = r"(газар|байгууллага|хэлтэс|яам|цагдаа|алба|захиргаа|сургууль|цэцэрлэг|санхүү)"
+_RULES = [
+    (DECLINED, r"боломжгүй|үндэслэлгүй|татгалз|буцаа(сан|в|лаа|ж)|хамаарахгүй|шаардлага хангаагүй|хангахгүй"),
+    (PENDING, r"судал\w* байна|хүлээгд|шийдвэрлэгдээгүй|хянагдаж байна|шалгаж байна|ажиллаж байна"),
+    (ACTION, r"\bакт\b|сануулга|арга хэмжээ|хариуцлага|шийтгэ|торгу|сахилгын"),
+    (RESOLVED, r"\b(зас(сан|в\b|лаа|варла)|засвар хийгд|чөлөөл(сөн|өв|лөө)|олго(сон|в\b|лоо|ж)|баталгаажуул|"
+               r"бүртгэ(сэн|в\b|лээ)|шийдвэрлэ(сэн|в\b|лээ|гдсэн)|оруул(сан|ж|ав\b|лаа)|нийлүүл)"),
+    (FORWARDED, rf"шилжүүл|уламжил|уламжла|{_ORG}\w*\s+(мэдэгд|хүргүүл|хүргэ)"),
+    (EXPLAINED, r"тайлбар|зөвлө|ойлгуул|танилцуул|хариу|мэдээлэл өг|мэдэгд|утсаар|холбогдо"),
+    (ACCEPTED, r"хүлээн ав|тусга(сан|хаар|в\b|лаа)|санал болго|анхааралдаа"),
+    (RESOLVED, r"\b(хүргүүл|хүргэсэн|өгсөн|өгөв)"),        # "сурах бичиг хүргүүлсэн", "баталгаажуулж өгсөн"
+]
+_RULES = [(label, re.compile(rx)) for label, rx in _RULES]
+
+
+def outcome(note: str) -> str:
+    """One of OUTCOMES for an officer's note; UNKNOWN when the note is empty or says nothing usable."""
+    text = (note or "").lower().replace("ё", "е")
+    return next((label for label, rx in _RULES if rx.search(text)), UNKNOWN)
+
+
+NO_DECISION = ("Ижил бичиг олдсонгүй: доорх бичгүүд асуулттай ганц нэг үгээр л таарсан тул шийдвэрийн жишээ БИШ. "
+               "Эднээс шийдвэр бүү гарга.")
+CLOSE = 0.5               # a case counts toward the decision when it scores at least half the best match
+MIN_SHARED = 2            # ...and shares at least this many words with the question (all of them if fewer)
+
+
+def shared(want, doc) -> int:
+    """Question words found in a case. Stems differ by endings the stemmer misses ("дүн" / "дүнг",
+    "засуулах" / "зассан"), so for this count a word matches on its first 3 letters."""
+    heads = {t[:3] for t in doc}
+    return sum(1 for t in want if t[:3] in heads)
+
+
+def decision(cases: list[dict], n_terms: int) -> dict | None:
+    """Most common known outcome among the close matches (best match first; loose one-word matches would
+    outvote the real ones). A tie goes to the outcome of the better-ranked case. None when no close match
+    has a known outcome. `basis` is the sentence the answer quotes, so the numbers in it cannot drift."""
+    best = max((c["score"] for c in cases), default=0)
+    need = min(MIN_SHARED, n_terms)
+    cases = [c for c in cases if c["score"] >= CLOSE * best and c["terms_shared"] >= need]
+    known = [c for c in cases if c["outcome"] != UNKNOWN]
+    if not known:
+        return None
+    counts = Counter(c["outcome"] for c in known)
+    top = max(counts, key=lambda o: (counts[o], -next(i for i, c in enumerate(known) if c["outcome"] == o)))
+    ids = [c["case_id"] for c in known if c["outcome"] == top]
+    basis = f"Өмнөх ижил бичиг: {len(cases)}. Үүнээс «{top}»: {counts[top]} ({', '.join(f'#{i}' for i in ids)})."
+    return {"outcome": top, "action": ACTIONS[top], "count": counts[top], "of": len(cases), "cases": ids,
+            "basis": basis}
+
+
 @lru_cache
 def _index():
     rows = data.query("SELECT * FROM complaints ORDER BY case_id")
     docs = [Counter(terms(r["subject_masked"])) + Counter({t: 0.5 for t in terms(r["note_masked"])})
             for r in rows]
+    rows = [{**r, "outcome": outcome(r["note_masked"])} for r in rows]
     df = Counter(t for d in docs for t in d)
     avg = sum(sum(d.values()) for d in docs) / max(len(docs), 1)
     return rows, docs, df, avg
@@ -123,7 +190,7 @@ def search_complaints(query, types, years, limit):
         if (types and r["type_name"] not in types) or (years and r["year"] not in years):
             continue
         if not want:
-            scored.append((0.0, r))
+            scored.append((0.0, r, d))
             continue
         length = sum(d.values()) or 1
         s = 0.0
@@ -133,18 +200,24 @@ def search_complaints(query, types, years, limit):
                 idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
                 s += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * length / avg)) * min(qf, 3)
         if s > 0:
-            scored.append((s, r))
+            scored.append((s, r, d))
     scored.sort(key=lambda x: -x[0])
     if not FULL_TEXT.get():
         return {"query_terms": list(want)[:30], "matched": len(scored),
-                "by_type": dict(Counter(r["type_name"] for _, r in scored).most_common()),
-                "by_year": dict(sorted(Counter(r["year"] for _, r in scored).items())),
+                "by_type": dict(Counter(r["type_name"] for _, r, _ in scored).most_common()),
+                "by_year": dict(sorted(Counter(r["year"] for _, r, _ in scored).items())),
+                "by_outcome": dict(Counter(r["outcome"] for _, r, _ in scored).most_common()),
                 "text_hidden": "This user may see counts only, not complaint text."}
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
-    return {"query_terms": list(want)[:30], "matched": len(scored),
-            "matches": [{"case_id": r["case_id"], "type": r["type_name"], "year": r["year"], "month": r["month"],
-                         "subject": clip(shown(r["subject_masked"])), "note": clip(shown(r["note_masked"])),
-                         "score": round(s, 2)} for s, r in scored[:limit]]}
+    matches = [{"case_id": r["case_id"], "type": r["type_name"], "year": r["year"], "month": r["month"],
+                "subject": clip(shown(r["subject_masked"])), "note": clip(shown(r["note_masked"])),
+                "outcome": r["outcome"], "score": round(s, 2), "terms_shared": shared(want, d)}
+               for s, r, d in scored[:limit]]
+    out = {"query_terms": list(want)[:30], "matched": len(scored),
+           "decision": decision(matches, len(want)) if want else None, "matches": matches}
+    if want and not out["decision"]:
+        out["no_decision"] = NO_DECISION
+    return out
 
 
 HANDLERS = {"complaint_stats": complaint_stats, "search_complaints": search_complaints}
@@ -177,7 +250,9 @@ def tool_defs() -> list[dict]:
             "name": "search_complaints",
             "description": ("Find complaints by topic (query='цалингийн нэмэгдэл') or find past cases SIMILAR to a "
                             "new complaint (query = the whole complaint text). Returns masked summaries with the "
-                            "officer's note on how each was handled, best matches first. types/years may be []."),
+                            "officer's note and an outcome label for each case, best matches first, and "
+                            "`decision`: the most common outcome among these matches (use it as the decision). "
+                            "types/years may be []."),
             "strict": True,
             "input_schema": {
                 "type": "object", "additionalProperties": False,
