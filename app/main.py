@@ -123,6 +123,9 @@ async def chat(req: ChatRequest, x_user: str = Header(default="")):
     else:
         mapping = {}
 
+    if hint := complaints.count_hint(history[-1]["content"]):
+        history[-1] = {**history[-1], "content": history[-1]["content"] + hint}
+
     async def gen():
         t0 = time.perf_counter()
         first_text = None

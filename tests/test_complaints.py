@@ -161,6 +161,14 @@ class SearchDecisionTest(unittest.TestCase):
         self.assertTrue(all(m["terms_shared"] >= 2 for m in out["matches"][:out["similar"]]))
         self.assertNotIn("#", out["decision"]["basis"])
 
+    def test_count_questions_get_the_count_hint(self):
+        for q in ["Ойрын өдрүүдэд их хүйтэн болж байна. Өвлийн амралт наашлуулах хүсэлттэй холбоотой хэдэн гомдол байна вэ?",
+                  "Oiriin odruuded ih huiten bolj baina. owliin amraltiig naashluulah huseltei holbootoi heden goldol baina we",
+                  "Цалингийн талаар хэд өргөдөл ирсэн бэ"]:
+            self.assertEqual(complaints.count_hint(q), complaints.COUNT_HINT, q)
+        for q in ["Хэдэн багш байна вэ?", "Миний хүүгийн дүнг засуулж өгнө үү", "Хэдэрхийлэл гомдол"]:
+            self.assertEqual(complaints.count_hint(q), "", q)
+
     def test_no_decision_for_a_plain_listing(self):
         out = run_tool("search_complaints", {"query": "", "types": [], "years": [], "limit": 3})
         self.assertIsNone(out["decision"])
