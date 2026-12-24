@@ -107,17 +107,13 @@ class OutcomeTest(unittest.TestCase):
             with self.subTest(note=note):
                 self.assertEqual(complaints.outcome(note), want)
 
-    def test_every_label_has_an_action_except_unknown(self):
-        self.assertEqual(set(complaints.ACTIONS), set(complaints.OUTCOMES) - {complaints.UNKNOWN})
-
     def test_decision_counts_close_matches_only(self):
         F, R = complaints.FORWARDED, complaints.RESOLVED
         case = lambda i, o, score, shared=3: {"case_id": i, "outcome": o, "score": score, "terms_shared": shared}
         cases = [case(1, F, 8.0), case(2, F, 7.5), case(3, R, 1.0), case(4, R, 1.0), case(5, R, 0.9)]
         d = complaints.decision(cases, n_terms=4)
         self.assertEqual((d["outcome"], d["count"], d["of"], d["cases"]), (F, 2, 2, [1, 2]))
-        self.assertEqual(d["action"], complaints.ACTIONS[F])
-        self.assertEqual(d["basis"], "Өмнө ирсэн ижил төстэй бичиг 2, үүнээс 2 нь «Шилжүүлсэн».")
+        self.assertEqual(set(d), {"outcome", "count", "of", "cases"})     # no ready-made sentence to quote
 
     def test_one_shared_word_is_not_a_similar_case(self):
         cases = [{"case_id": 1, "outcome": complaints.ACTION, "score": 5.0, "terms_shared": 1}]
@@ -159,7 +155,6 @@ class SearchDecisionTest(unittest.TestCase):
         out = complaints.search_complaints("дүнг буруу бичсэн", [], [], 10)
         self.assertLess(out["similar"], out["matched"])
         self.assertTrue(all(m["terms_shared"] >= 2 for m in out["matches"][:out["similar"]]))
-        self.assertNotIn("#", out["decision"]["basis"])
 
     def test_count_questions_get_the_count_hint(self):
         for q in ["Ойрын өдрүүдэд их хүйтэн болж байна. Өвлийн амралт наашлуулах хүсэлттэй холбоотой хэдэн гомдол байна вэ?",
