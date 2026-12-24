@@ -64,10 +64,6 @@ DECLINED, PENDING, ACTION, RESOLVED, FORWARDED, EXPLAINED, ACCEPTED, UNKNOWN = (
     "Татгалзсан", "Хүлээгдэж буй", "Арга хэмжээ авсан", "Шийдвэрлэсэн", "Шилжүүлсэн", "Тайлбар өгсөн",
     "Санал хүлээн авсан", "Тодорхойгүй")
 OUTCOMES = [DECLINED, PENDING, ACTION, RESOLVED, FORWARDED, EXPLAINED, ACCEPTED, UNKNOWN]
-# The decision line for a new letter, worded here so the model does not choose the verdict's wording.
-ACTIONS = {DECLINED: "Хүсэлтээс татгалзана", PENDING: "Судалж шийдвэрлэнэ", ACTION: "Шалгаж, арга хэмжээ авна",
-           RESOLVED: "Хүсэлтийг шийдвэрлэнэ", FORWARDED: "Харьяалах байгууллагад шилжүүлнэ",
-           EXPLAINED: "Тайлбар өгнө", ACCEPTED: "Саналыг хүлээн авна"}
 _ORG = r"(газар|байгууллага|хэлтэс|яам|цагдаа|алба|захиргаа|сургууль|цэцэрлэг|санхүү)"
 _RULES = [
     (DECLINED, r"боломжгүй|үндэслэлгүй|татгалз|буцаа(сан|в|лаа|ж)|хамаарахгүй|шаардлага хангаагүй|хангахгүй"),
@@ -105,7 +101,7 @@ def shared(want, doc) -> int:
 def decision(cases: list[dict], n_terms: int) -> dict | None:
     """Most common known outcome among the close matches (best match first; loose one-word matches would
     outvote the real ones). A tie goes to the outcome of the better-ranked case. None when no close match
-    has a known outcome. `basis` is the sentence the answer quotes, so the numbers in it cannot drift."""
+    has a known outcome. The answer states it in plain words; the label and the counts are for the model only."""
     best = max((c["score"] for c in cases), default=0)
     need = min(MIN_SHARED, n_terms)
     cases = [c for c in cases if c["score"] >= CLOSE * best and c["terms_shared"] >= need]
@@ -115,9 +111,7 @@ def decision(cases: list[dict], n_terms: int) -> dict | None:
     counts = Counter(c["outcome"] for c in known)
     top = max(counts, key=lambda o: (counts[o], -next(i for i, c in enumerate(known) if c["outcome"] == o)))
     ids = [c["case_id"] for c in known if c["outcome"] == top]
-    basis = f"Өмнө ирсэн ижил төстэй бичиг {len(cases)}, үүнээс {counts[top]} нь «{top}»."
-    return {"outcome": top, "action": ACTIONS[top], "count": counts[top], "of": len(cases), "cases": ids,
-            "basis": basis}
+    return {"outcome": top, "count": counts[top], "of": len(cases), "cases": ids}
 
 
 @lru_cache
@@ -270,7 +264,8 @@ def tool_defs() -> list[dict]:
             "description": ("Find complaints by topic (query='цалингийн нэмэгдэл') or find past cases SIMILAR to a "
                             "new complaint (query = the whole complaint text). Returns masked summaries with the "
                             "officer's note and an outcome label for each case, best matches first, and "
-                            "`decision`: the most common outcome among these matches (use it as the decision). "
+                            "`decision`: the most common outcome among these matches (use it as the decision, in plain words: "
+                            "never quote the outcome label or the counts). "
                             "`similar` is the topic count; `matched` counts any shared word and is not a topic count. "
                             "Write the query in Cyrillic even when the user writes Mongolian in Latin letters. "
                             "types/years may be []."),
