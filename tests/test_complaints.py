@@ -84,6 +84,89 @@ class TermsTest(unittest.TestCase):
         self.assertEqual(complaints.terms("тухай [ИРГЭН_1] гомдол"), [])
 
 
+class OutcomeTest(unittest.TestCase):
+    """Made-up officer notes -> outcome label. No real note is used here."""
+    CASES = [
+        ("Сургуульд шилжүүлж, дүнг зассан.", complaints.RESOLVED),       # fixed beats forwarded
+        ("Хяналтын газарт шилжүүлсэн.", complaints.FORWARDED),
+        ("Шалгахад үндэслэлгүй.", complaints.DECLINED),
+        ("Тэтгэлэг олгох боломжгүй тул тайлбар өгсөн.", complaints.DECLINED),   # declined beats explained
+        ("Дараа оны төсөвт тусгахаар санал болгосон.", complaints.ACCEPTED),  # "болгосон" is not "олгосон"
+        ("Судалж байна.", complaints.PENDING),
+        ("Сургуулийн удирдлагад сануулга өгсөн.", complaints.ACTION),
+        ("Иргэнтэй утсаар холбогдож тайлбар өгсөн.", complaints.EXPLAINED),
+        ("Албан бичгээр хариу хүргүүлэв.", complaints.EXPLAINED),
+        ("Онцгой байдлын газарт мэдэгдсэн.", complaints.FORWARDED),
+        ("Нэмэлт сурах бичиг хүргүүлсэн.", complaints.RESOLVED),
+        ("", complaints.UNKNOWN),
+        ("-", complaints.UNKNOWN),
+    ]
+
+    def test_labels(self):
+        for note, want in self.CASES:
+            with self.subTest(note=note):
+                self.assertEqual(complaints.outcome(note), want)
+
+    def test_every_label_has_an_action_except_unknown(self):
+        self.assertEqual(set(complaints.ACTIONS), set(complaints.OUTCOMES) - {complaints.UNKNOWN})
+
+    def test_decision_counts_close_matches_only(self):
+        F, R = complaints.FORWARDED, complaints.RESOLVED
+        case = lambda i, o, score, shared=3: {"case_id": i, "outcome": o, "score": score, "terms_shared": shared}
+        cases = [case(1, F, 8.0), case(2, F, 7.5), case(3, R, 1.0), case(4, R, 1.0), case(5, R, 0.9)]
+        d = complaints.decision(cases, n_terms=4)
+        self.assertEqual((d["outcome"], d["count"], d["of"], d["cases"]), (F, 2, 2, [1, 2]))
+        self.assertEqual(d["action"], complaints.ACTIONS[F])
+        self.assertEqual(d["basis"], "Өмнөх ижил бичиг: 2. Үүнээс «Шилжүүлсэн»: 2 (#1, #2).")
+
+    def test_one_shared_word_is_not_a_similar_case(self):
+        cases = [{"case_id": 1, "outcome": complaints.ACTION, "score": 5.0, "terms_shared": 1}]
+        self.assertIsNone(complaints.decision(cases, n_terms=3))
+        self.assertIsNotNone(complaints.decision(cases, n_terms=1))     # a one-word question needs one word
+
+    def test_decision_tie_goes_to_the_better_match(self):
+        cases = [{"case_id": 1, "outcome": complaints.DECLINED, "score": 5.0, "terms_shared": 2},
+                 {"case_id": 2, "outcome": complaints.RESOLVED, "score": 4.0, "terms_shared": 2}]
+        self.assertEqual(complaints.decision(cases, n_terms=2)["outcome"], complaints.DECLINED)
+
+    def test_no_decision_without_known_outcomes(self):
+        self.assertIsNone(complaints.decision([], n_terms=2))
+        unknown = {"case_id": 1, "outcome": complaints.UNKNOWN, "score": 3.0, "terms_shared": 2}
+        self.assertIsNone(complaints.decision([unknown], n_terms=2))
+
+
+@unittest.skipUnless(complaints.available(), "no complaints table: run scripts/ingest_complaints.py --fake")
+class SearchDecisionTest(unittest.TestCase):
+    def setUp(self):
+        self.token = complaints.FULL_TEXT.set(True)
+
+    def tearDown(self):
+        complaints.FULL_TEXT.reset(self.token)
+
+    def test_search_returns_outcomes_and_decision(self):
+        out = run_tool("search_complaints", {"query": "Элсэлтийн үед захирал мөнгө нэхсэн", "types": [],
+                                             "years": [], "limit": 10})
+        self.assertTrue(all(m["outcome"] in complaints.OUTCOMES for m in out["matches"]))
+        self.assertEqual(out["decision"]["outcome"], complaints.FORWARDED)
+
+    def test_no_decision_when_only_one_word_matches(self):
+        out = run_tool("search_complaints", {"query": "Утаа ихтэй тул хичээлээ эрт амраах", "types": [],
+                                             "years": [], "limit": 10})
+        self.assertIsNone(out["decision"])
+        self.assertEqual(out["no_decision"], complaints.NO_DECISION)
+
+    def test_no_decision_for_a_plain_listing(self):
+        out = run_tool("search_complaints", {"query": "", "types": [], "years": [], "limit": 3})
+        self.assertIsNone(out["decision"])
+
+    def test_counts_only_user_gets_outcome_counts_not_cases(self):
+        complaints.FULL_TEXT.set(False)
+        out = run_tool("search_complaints", {"query": "багш дүн", "types": [], "years": [], "limit": 10})
+        self.assertIn("by_outcome", out)
+        self.assertNotIn("matches", out)
+        self.assertNotIn("decision", out)
+
+
 if __name__ == "__main__":
     unittest.main()
 
