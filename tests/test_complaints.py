@@ -117,7 +117,7 @@ class OutcomeTest(unittest.TestCase):
         d = complaints.decision(cases, n_terms=4)
         self.assertEqual((d["outcome"], d["count"], d["of"], d["cases"]), (F, 2, 2, [1, 2]))
         self.assertEqual(d["action"], complaints.ACTIONS[F])
-        self.assertEqual(d["basis"], "Өмнөх ижил бичиг: 2. Үүнээс «Шилжүүлсэн»: 2 (#1, #2).")
+        self.assertEqual(d["basis"], "Өмнө ирсэн ижил төстэй бичиг 2, үүнээс 2 нь «Шилжүүлсэн» (#1, #2).")
 
     def test_one_shared_word_is_not_a_similar_case(self):
         cases = [{"case_id": 1, "outcome": complaints.ACTION, "score": 5.0, "terms_shared": 1}]

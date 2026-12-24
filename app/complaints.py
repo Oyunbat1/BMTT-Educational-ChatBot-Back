@@ -65,9 +65,9 @@ DECLINED, PENDING, ACTION, RESOLVED, FORWARDED, EXPLAINED, ACCEPTED, UNKNOWN = (
     "Санал хүлээн авсан", "Тодорхойгүй")
 OUTCOMES = [DECLINED, PENDING, ACTION, RESOLVED, FORWARDED, EXPLAINED, ACCEPTED, UNKNOWN]
 # The decision line for a new letter, worded here so the model does not choose the verdict's wording.
-ACTIONS = {DECLINED: "Татгалзах", PENDING: "Судалж шийдвэрлэх", ACTION: "Шалгаж, арга хэмжээ авах",
-           RESOLVED: "Хүсэлтийг шийдвэрлэх", FORWARDED: "Харьяалах байгууллагад шилжүүлэх",
-           EXPLAINED: "Тайлбар өгөх", ACCEPTED: "Саналыг хүлээн авах"}
+ACTIONS = {DECLINED: "Хүсэлтээс татгалзана", PENDING: "Судалж шийдвэрлэнэ", ACTION: "Шалгаж, арга хэмжээ авна",
+           RESOLVED: "Хүсэлтийг шийдвэрлэнэ", FORWARDED: "Харьяалах байгууллагад шилжүүлнэ",
+           EXPLAINED: "Тайлбар өгнө", ACCEPTED: "Саналыг хүлээн авна"}
 _ORG = r"(газар|байгууллага|хэлтэс|яам|цагдаа|алба|захиргаа|сургууль|цэцэрлэг|санхүү)"
 _RULES = [
     (DECLINED, r"боломжгүй|үндэслэлгүй|татгалз|буцаа(сан|в|лаа|ж)|хамаарахгүй|шаардлага хангаагүй|хангахгүй"),
@@ -115,7 +115,8 @@ def decision(cases: list[dict], n_terms: int) -> dict | None:
     counts = Counter(c["outcome"] for c in known)
     top = max(counts, key=lambda o: (counts[o], -next(i for i, c in enumerate(known) if c["outcome"] == o)))
     ids = [c["case_id"] for c in known if c["outcome"] == top]
-    basis = f"Өмнөх ижил бичиг: {len(cases)}. Үүнээс «{top}»: {counts[top]} ({', '.join(f'#{i}' for i in ids)})."
+    basis = (f"Өмнө ирсэн ижил төстэй бичиг {len(cases)}, үүнээс {counts[top]} нь «{top}» "
+             f"({', '.join(f'#{i}' for i in ids)}).")
     return {"outcome": top, "action": ACTIONS[top], "count": counts[top], "of": len(cases), "cases": ids,
             "basis": basis}
 
@@ -150,7 +151,7 @@ def _where(types, years):
     return (" AND ".join(sql) or "TRUE"), params
 
 
-def complaint_stats(group_by, types, years):
+def complaint_stats(group_by, types=(), years=()):
     bad = [g for g in group_by if g not in GROUPS]
     if bad:
         return {"error": f"group_by must be from {list(GROUPS)}"}
@@ -180,7 +181,7 @@ def clip(text, n=CLIP):
     return text[:n].rsplit(" ", 1)[0] + " …"
 
 
-def search_complaints(query, types, years, limit):
+def search_complaints(query, types=(), years=(), limit=10):
     rows, docs, df, avg = _index()
     want = Counter(terms(query))
     types, years = set(types), {int(y) for y in years}
@@ -252,6 +253,7 @@ def tool_defs() -> list[dict]:
                             "new complaint (query = the whole complaint text). Returns masked summaries with the "
                             "officer's note and an outcome label for each case, best matches first, and "
                             "`decision`: the most common outcome among these matches (use it as the decision). "
+                            "Write the query in Cyrillic even when the user writes Mongolian in Latin letters. "
                             "types/years may be []."),
             "strict": True,
             "input_schema": {
