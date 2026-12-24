@@ -115,8 +115,7 @@ def decision(cases: list[dict], n_terms: int) -> dict | None:
     counts = Counter(c["outcome"] for c in known)
     top = max(counts, key=lambda o: (counts[o], -next(i for i, c in enumerate(known) if c["outcome"] == o)))
     ids = [c["case_id"] for c in known if c["outcome"] == top]
-    basis = (f"Өмнө ирсэн ижил төстэй бичиг {len(cases)}, үүнээс {counts[top]} нь «{top}» "
-             f"({', '.join(f'#{i}' for i in ids)}).")
+    basis = f"Өмнө ирсэн ижил төстэй бичиг {len(cases)}, үүнээс {counts[top]} нь «{top}»."
     return {"outcome": top, "action": ACTIONS[top], "count": counts[top], "of": len(cases), "cases": ids,
             "basis": basis}
 
@@ -203,18 +202,22 @@ def search_complaints(query, types=(), years=(), limit=10):
         if s > 0:
             scored.append((s, r, d))
     scored.sort(key=lambda x: -x[0])
+    # The topic count: letters sharing most question words. `matched` counts any shared word, so it is far too
+    # high for a topic ("хүйтэн хичээл эрт амраах" matches ~950 of 6 154 letters, ~20 are about it).
+    need = max(min(MIN_SHARED, len(want)), math.ceil(len(want) / 2))
+    similar = [(s, r) for s, r, d in scored if not want or shared(want, d) >= need]
     if not FULL_TEXT.get():
-        return {"query_terms": list(want)[:30], "matched": len(scored),
-                "by_type": dict(Counter(r["type_name"] for _, r, _ in scored).most_common()),
-                "by_year": dict(sorted(Counter(r["year"] for _, r, _ in scored).items())),
-                "by_outcome": dict(Counter(r["outcome"] for _, r, _ in scored).most_common()),
+        return {"query_terms": list(want)[:30], "matched": len(scored), "similar": len(similar),
+                "by_type": dict(Counter(r["type_name"] for _, r in similar).most_common()),
+                "by_year": dict(sorted(Counter(r["year"] for _, r in similar).items())),
+                "by_outcome": dict(Counter(r["outcome"] for _, r in similar).most_common()),
                 "text_hidden": "This user may see counts only, not complaint text."}
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
     matches = [{"case_id": r["case_id"], "type": r["type_name"], "year": r["year"], "month": r["month"],
                 "subject": clip(shown(r["subject_masked"])), "note": clip(shown(r["note_masked"])),
                 "outcome": r["outcome"], "score": round(s, 2), "terms_shared": shared(want, d)}
                for s, r, d in scored[:limit]]
-    out = {"query_terms": list(want)[:30], "matched": len(scored),
+    out = {"query_terms": list(want)[:30], "matched": len(scored), "similar": len(similar),
            "decision": decision(matches, len(want)) if want else None, "matches": matches}
     if want and not out["decision"]:
         out["no_decision"] = NO_DECISION
@@ -253,6 +256,7 @@ def tool_defs() -> list[dict]:
                             "new complaint (query = the whole complaint text). Returns masked summaries with the "
                             "officer's note and an outcome label for each case, best matches first, and "
                             "`decision`: the most common outcome among these matches (use it as the decision). "
+                            "`similar` is the topic count; `matched` counts any shared word and is not a topic count. "
                             "Write the query in Cyrillic even when the user writes Mongolian in Latin letters. "
                             "types/years may be []."),
             "strict": True,

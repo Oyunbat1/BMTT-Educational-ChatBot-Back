@@ -117,7 +117,7 @@ class OutcomeTest(unittest.TestCase):
         d = complaints.decision(cases, n_terms=4)
         self.assertEqual((d["outcome"], d["count"], d["of"], d["cases"]), (F, 2, 2, [1, 2]))
         self.assertEqual(d["action"], complaints.ACTIONS[F])
-        self.assertEqual(d["basis"], "Өмнө ирсэн ижил төстэй бичиг 2, үүнээс 2 нь «Шилжүүлсэн» (#1, #2).")
+        self.assertEqual(d["basis"], "Өмнө ирсэн ижил төстэй бичиг 2, үүнээс 2 нь «Шилжүүлсэн».")
 
     def test_one_shared_word_is_not_a_similar_case(self):
         cases = [{"case_id": 1, "outcome": complaints.ACTION, "score": 5.0, "terms_shared": 1}]
@@ -155,6 +155,12 @@ class SearchDecisionTest(unittest.TestCase):
         self.assertIsNone(out["decision"])
         self.assertEqual(out["no_decision"], complaints.NO_DECISION)
 
+    def test_topic_count_is_letters_sharing_most_words(self):
+        out = complaints.search_complaints("дүнг буруу бичсэн", [], [], 10)
+        self.assertLess(out["similar"], out["matched"])
+        self.assertTrue(all(m["terms_shared"] >= 2 for m in out["matches"][:out["similar"]]))
+        self.assertNotIn("#", out["decision"]["basis"])
+
     def test_no_decision_for_a_plain_listing(self):
         out = run_tool("search_complaints", {"query": "", "types": [], "years": [], "limit": 3})
         self.assertIsNone(out["decision"])
@@ -176,7 +182,7 @@ class AccessTest(unittest.TestCase):
     def test_other_users_get_counts_only(self):
         out = run_tool("search_complaints", {"query": "багш дүн", "types": [], "years": [], "limit": 10})
         self.assertNotIn("matches", out)
-        self.assertEqual(sum(out["by_type"].values()), out["matched"])
+        self.assertEqual(sum(out["by_type"].values()), out["similar"])
         self.assertNotIn("subject", json.dumps(out, ensure_ascii=False))
 
     def test_handlers_from_env(self):
